@@ -1,7 +1,7 @@
 {
   "name": "Bandhub",
   "short_name": "Bandhub",
-  "description": "Tu canción con el clic pegado a ella, por partes y a tu tempo, y un entrenador de tempo.",
+  "description": "Tu banda sin batería, el mapa del baterista original y un coach que te escucha tocar.",
   "lang": "es",
   "start_url": "./",
   "scope": "./",

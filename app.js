@@ -1,63 +1,139 @@
-/* bandhub phone app. MIT licence. */
-{
+/* Bandhub 2027: your band without drums, the original drummer's part, and a coach that hears you play. MIT licence. */
 'use strict';
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const todayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const LABELS = ['Intro', 'Verse', 'Pre-Chorus', 'Chorus', 'Post-Chorus', 'Bridge', 'Solo', 'Interlude', 'Break', 'Breakdown', 'Outro', 'Ending', 'Instrumental', 'Refrain', 'Tag', 'Part'];
-const SEC_COLORS = { Intro: '#9b8ea0', Verse: '#5fc4d4', 'Pre-Chorus': '#e7b34a', Chorus: '#ff4a2b', 'Post-Chorus': '#ff8a6b', Bridge: '#b07cff', Solo: '#ffd23f', Interlude: '#7fd48f', Break: '#7f8c9a', Breakdown: '#c25b7a', Outro: '#9b8ea0', Ending: '#6f6370', Instrumental: '#7fd48f', Refrain: '#ff4a2b', Tag: '#ff8a6b', Part: '#a3a3a3', Song: '#a3a3a3' };
-const secColor = (l) => SEC_COLORS[l] || '#a3a3a3';
-const barsWord = (n) => t(n === 1 ? 'bar1' : 'barN');
-
+const todayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const SR = 44100;
+const SEC_ES = { intro: 'Intro', verse: 'Verso', 'pre-chorus': 'Pre-coro', chorus: 'Coro', 'post-chorus': 'Post-coro', bridge: 'Puente', solo: 'Solo', outro: 'Final', ending: 'Cierre', interlude: 'Interludio', instrumental: 'Instrumental', breakdown: 'Breakdown', break: 'Corte', tag: 'Tag', refrain: 'Estribillo', part: 'Parte', song: 'Canción' };
+const SEC_COLORS = { intro: '#8b8bff', verse: '#3ad1c9', 'pre-chorus': '#f5b83d', chorus: '#ff4a6e', 'post-chorus': '#ff7aa0', bridge: '#b57bff', solo: '#ffd23f', outro: '#7f8aa3', ending: '#7f8aa3', interlude: '#62b6ff', instrumental: '#62b6ff', breakdown: '#ff8a3d', break: '#ff8a3d', tag: '#9ad35b', refrain: '#ff4a6e', part: '#a3a3a3' };
+const secKey = (l) => String(l || 'part').toLowerCase();
+const secName = (l) => SEC_ES[secKey(l)] || l;
+const secColor = (l) => SEC_COLORS[secKey(l)] || '#a3a3a3';
 let toastT = 0;
-function toast(msg, ms = 2600) { const el = $('toast'); el.textContent = msg; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), ms); }
+function toast(msg, ms = 2800) { const el = $('toast'); el.textContent = msg; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), ms); }
+const norm = (x) => String(x).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '');
 
-// ---------------- storage (IndexedDB, with localStorage and memory fallbacks) ----------------
+// ---------------- storage: songs, audio files, separated drums ----------------
 const Store = (() => {
-  let dbp = null; const mem = { songs: new Map(), kv: new Map() };
+  let dbp = null; const mem = { songs: new Map(), blobs: new Map(), stems: new Map(), kv: new Map() };
   function open() {
     if (dbp) return dbp;
     dbp = new Promise((res) => {
       try {
-        const r = indexedDB.open('bandhub', 1);
-        r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('songs', { keyPath: 'id' }); d.createObjectStore('kv'); };
+        const r = indexedDB.open('bandhub2', 1);
+        r.onupgradeneeded = () => { const d = r.result; for (const s of ['songs', 'blobs', 'stems']) d.createObjectStore(s); d.createObjectStore('kv'); };
         r.onsuccess = () => res(r.result); r.onerror = () => res(null); r.onblocked = () => res(null);
       } catch (e) { res(null); }
     });
     return dbp;
   }
-  async function tx(store, mode, fn) {
-    const d = await open();
-    if (!d) return fn(null);
-    return new Promise((res) => { try { const tr = d.transaction(store, mode), s = tr.objectStore(store); const r = fn(s); tr.oncomplete = () => res(r && typeof IDBRequest !== 'undefined' && r instanceof IDBRequest ? r.result : undefined); tr.onerror = () => res(null); } catch (e) { res(null); } });
+  async function req(store, mode, fn) {
+    const d = await open(); if (!d) return undefined;
+    return new Promise((res) => { try { const tr = d.transaction(store, mode), r = fn(tr.objectStore(store)); tr.oncomplete = () => res(r ? r.result : undefined); tr.onerror = () => res(undefined); tr.onabort = () => res(undefined); } catch (e) { res(undefined); } });
   }
-  // ask the browser to keep this site's data (songs) instead of clearing it when space runs low
   try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
-  return {
-    async allSongs() { const r = await tx('songs', 'readonly', (s) => s ? s.getAll() : null); return r || [...mem.songs.values()]; },
-    async putSong(v) { mem.songs.set(v.id, v); await tx('songs', 'readwrite', (s) => s && s.put(v)); },
-    async getSong(id) { const r = await tx('songs', 'readonly', (s) => s ? s.get(id) : null); return r || mem.songs.get(id) || null; },
-    async delSong(id) { mem.songs.delete(id); await tx('songs', 'readwrite', (s) => s && s.delete(id)); },
-    async get(k, def) { let r = await tx('kv', 'readonly', (s) => s ? s.get(k) : null); if (r == null) { try { const ls = localStorage.getItem('bandhub:' + k); if (ls) r = JSON.parse(ls); } catch (e) {} } return r == null ? (mem.kv.has(k) ? mem.kv.get(k) : def) : r; },
-    async set(k, v) { mem.kv.set(k, v); try { localStorage.setItem('bandhub:' + k, JSON.stringify(v)); } catch (e) {} await tx('kv', 'readwrite', (s) => s && s.put(v, k)); },
-  };
-})();
-
-// ---------------- background worker ----------------
-const Work = (() => {
-  let w = null, seq = 0; const pend = new Map();
-  async function get() {
-    if (w) return w;
-    const [a, b] = await Promise.all([fetch('dsp.js').then((r) => r.text()), fetch('worker.js').then((r) => r.text())]);
-    const src = a + '\n' + b.replace("importScripts('dsp.js');", '');
-    w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
-    w.onmessage = (e) => { const p = pend.get(e.data.id); if (!p) return; if (e.data.progress != null) { p.prog && p.prog(e.data.progress); return; } pend.delete(e.data.id); e.data.error ? p.rej(new Error(e.data.error)) : p.res(e.data); };
-    return w;
+  const api = {};
+  for (const s of ['songs', 'blobs', 'stems', 'kv']) {
+    api[s] = {
+      async get(k) { const r = await req(s, 'readonly', (o) => o.get(k)); return r !== undefined ? r : mem[s].get(k); },
+      async put(k, v) { mem[s].set(k, v); await req(s, 'readwrite', (o) => o.put(v, k)); },
+      async del(k) { mem[s].delete(k); await req(s, 'readwrite', (o) => o.delete(k)); },
+      async all() { const r = await req(s, 'readonly', (o) => o.getAll()); return r || [...mem[s].values()]; },
+    };
   }
-  return { async run(msg, transfer, prog) { const ww = await get(); const id = ++seq; return new Promise((res, rej) => { pend.set(id, { res, rej, prog }); ww.postMessage({ ...msg, id }, transfer || []); }); } };
+  api.get = async (k, def) => { const v = await api.kv.get(k); return v === undefined || v === null ? def : v; };
+  api.set = (k, v) => api.kv.put(k, v);
+  return api;
 })();
 
+// ---------------- workers ----------------
+function workerClient(url, opts) {
+  let w = null, seq = 0; const pend = new Map();
+  const get = () => {
+    if (w) return w;
+    w = new Worker(url, opts);
+    w.onmessage = (e) => { const d = e.data; if (d.log) { console.log('[' + url + ']', d.log); return; } const p = pend.get(d.id); if (!p) return; if (d.progress != null && !d.done && !d.dl) { p.prog && p.prog(d.progress); return; } pend.delete(d.id); d.error ? p.rej(new Error(d.error)) : p.res(d); };
+    w.onerror = (e) => { for (const p of pend.values()) p.rej(new Error(e.message || 'worker error')); pend.clear(); };
+    return w;
+  };
+  return { run(msg, transfer, prog) { const ww = get(); const id = ++seq; return new Promise((res, rej) => { pend.set(id, { res, rej, prog }); ww.postMessage({ ...msg, id }, transfer || []); }); }, kill() { if (w) { w.terminate(); w = null; } for (const p of pend.values()) p.rej(new Error('aborted')); pend.clear(); } };
+}
+const Ana = workerClient('anal-worker.js');
+
+// The AI that takes the drums out: one worker per core on the CPU, one on the GPU when the GPU checks out.
+const Sep = {
+  pool: [], ep: null, initP: null,
+  async init() {
+    if (this.initP) return this.initP;
+    this.initP = (async () => {
+      const first = workerClient('sep-worker.js', { type: 'module' });
+      const want = await Store.get('sepWant', 'auto');
+      const r = await first.run({ kind: 'init', model: 'models/drums.onnx', want });
+      this.ep = r.ep; this.pool = [first];
+      if (r.ep !== 'webgpu') {
+        // each AI worker holds ~400 MB while it works; phones get two so the tab is never killed for memory
+        const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        const n = clamp((navigator.hardwareConcurrency || 4) - 1, 1, ios ? 2 : 3);
+        for (let i = 1; i < n; i++) { const w = workerClient('sep-worker.js', { type: 'module' }); this.pool.push(w); }
+        await Promise.all(this.pool.slice(1).map((w) => w.run({ kind: 'init', model: 'models/drums.onnx', want: 'wasm' })));
+      }
+      return this.ep;
+    })();
+    try { return await this.initP; } catch (e) { this.initP = null; throw e; }
+  },
+  // stop at once (a song the user added goes before the practice song)
+  // frees the AI's memory when there is nothing left to process
+  release() { for (const w of this.pool) w.kill(); this.pool = []; this.initP = null; },
+  abort() { this.aborted = true; for (const w of this.pool) w.kill(); this.pool = []; this.initP = null; this.ep = null; },
+  // left/right: Float32Array at 44.1 kHz. Returns drums {dl, dr}.
+  async separate(left, right, onProgress) {
+    this.aborted = false; await this.init();
+    const jobs = splitSong(left, right, 128, this.pool.length * (this.ep === 'webgpu' ? 1 : 2));
+    const N = left.length, dl = new Float32Array(N), dr = new Float32Array(N), prog = jobs.map(() => 0), weight = jobs.map((j) => j.n / N);
+    const report = () => onProgress && onProgress(prog.reduce((s, p, i) => s + p * weight[i], 0));
+    let next = 0;
+    await Promise.all(this.pool.map(async (w) => {
+      while (next < jobs.length && !this.aborted) {
+        const k = next++, j = jobs[k];
+        const r = await w.run({ kind: 'separate', xl: j.xl, xr: j.xr, n: j.n }, [j.xl.buffer, j.xr.buffer], (p) => { prog[k] = p; report(); });
+        dl.set(r.dl, j.start); dr.set(r.dr, j.start); prog[k] = 1; report();
+      }
+    }));
+    if (this.aborted) throw new Error('aborted');
+    return { dl, dr };
+  },
+};
+// same cut as sep-core.js splitSong (kept here so the main thread needs no module import)
+function splitSong(left, right, dimT, parts) {
+  const NFFT = 4096, HOP = 1024, chunk = HOP * (dimT - 1), trim = NFFT / 2, gen = chunk - 2 * trim, N = left.length;
+  const nChunks = Math.ceil(N / gen), per = Math.ceil(nChunks / parts), jobs = [];
+  for (let c0 = 0; c0 < nChunks; c0 += per) {
+    const start = c0 * gen, n = Math.min(N, (c0 + per) * gen) - start, len = n + 2 * trim + chunk;
+    const xl = new Float32Array(len), xr = new Float32Array(len);
+    const a = start - trim, from = Math.max(0, a), to = Math.min(N, a + len);
+    if (to > from) { xl.set(left.subarray(from, to), from - a); xr.set(right.subarray(from, to), from - a); }
+    jobs.push({ start, n, xl, xr });
+  }
+  return jobs;
+}
+
+// ---------------- decoding at 44.1 kHz ----------------
+async function decode44(ab) {
+  const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  const c = new OAC(2, SR, SR);
+  let buf;
+  try { buf = await new Promise((res, rej) => { const p = c.decodeAudioData(ab, res, rej); if (p && p.then) p.then(res, rej); }); }
+  catch (e) { throw new Error('Este teléfono no puede leer el audio de ese archivo'); }
+  const L = buf.getChannelData(0).slice(), R = (buf.numberOfChannels > 1 ? buf.getChannelData(1) : buf.getChannelData(0)).slice();
+  return { L, R, sr: buf.sampleRate };
+}
+const toI16 = (f) => { const o = new Int16Array(f.length); for (let i = 0; i < f.length; i++) { const v = f[i] * 32767; o[i] = v > 32767 ? 32767 : v < -32768 ? -32768 : v; } return o; };
+const toF32 = (s) => { const o = new Float32Array(s.length); for (let i = 0; i < s.length; i++) o[i] = s[i] / 32767; return o; };
+async function hashBuf(ab) {
+  try { const h = await crypto.subtle.digest('SHA-256', ab); return 's' + [...new Uint8Array(h)].slice(0, 10).map((b) => b.toString(16).padStart(2, '0')).join(''); }
+  catch (e) { return 's' + ab.byteLength.toString(16) + Date.now().toString(36); }
+}
 // ---------------- screen stays on while playing ----------------
 const Awake = {
   lock: null, want: false,
@@ -98,7 +174,7 @@ const Eng = {
         split.connect(mH, 0, 0); split.connect(mH, 1, 1); split.connect(mP, 2, 0); split.connect(mP, 3, 1);
         mH.connect(this.music); mP.connect(this.drums);
         this.stretchOk = true;
-      } catch (e) { console.error(e); this.stretchOk = false; toast(t('noTempo')); }
+      } catch (e) { console.error(e); this.stretchOk = false; toast('Este teléfono no puede cambiar el tempo'); }
     })();
     return this.initP;
   },
@@ -120,7 +196,7 @@ const Eng = {
   interrupted() {
     // a phone call, Siri or leaving the app stops the audio clock; stop cleanly so nothing is out of sync when it comes back
     this.stop();
-    if (T.running) finishTake(true);
+    Coach.onInterrupt();
     setPlayIcon();
   },
   makeClicks() {
@@ -270,11 +346,11 @@ const Mic = {
   supported() { return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.AudioWorkletNode); },
   async start() {
     if (this.stream) return true;
-    if (!this.supported()) { toast(t('micNone'), 4000); return false; }
+    if (!this.supported()) { toast('Este navegador no deja usar el micrófono', 4000); return false; }
     await Eng.init();
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
-    } catch (e) { console.warn(e); this.stream = null; toast(t(e && e.name === 'NotAllowedError' ? 'micDenied' : 'micNone'), 4500); return false; }
+    } catch (e) { console.warn(e); this.stream = null; toast(e && e.name === 'NotAllowedError' ? 'Permite el micrófono en Ajustes para que el coach te oiga' : 'No se pudo abrir el micrófono', 4500); return false; }
     try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch (e) {}
     const c = Eng.ctx;
     if (!this.modP) this.modP = c.audioWorklet.addModule(new URL('mic-worklet.js', location.href).href);
@@ -295,855 +371,754 @@ const Mic = {
   },
 };
 
-// ---------------- songs ----------------
+
+// ---------------- engine additions for stems ----------------
+const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[s.length >> 1] : 0; };
+Eng.clickAt = function (when, accent, count) {
+  const c = this.ctx, s = c.createBufferSource(); s.buffer = accent ? this.clickHi : this.clickLo;
+  // the count-in is always heard, even with the click fader down
+  s.connect(count ? this.voiceBus : this.clickBus); s.start(Math.max(when, c.currentTime)); this.scheduled.push({ src: s, when });
+  if (!count && Coach.on) Coach.clickLog.push(when);
+};
+Eng.setStems = async function (bl, br, dl, dr, sr) {
+  this.stop(); this.sr = sr; this.duration = bl.length / sr; this.segSong = 0; this.loop = null;
+  if (this.stretchOk) {
+    await this.stretch.dropBuffers();
+    await this.stretch.addBuffers([bl, br, dl, dr], [bl.buffer, br.buffer, dl.buffer, dr.buffer]);
+    this.buf = { duration: this.duration, sampleRate: sr }; this.sep = true;
+  } else {
+    const b = this.ctx.createBuffer(2, bl.length, sr); b.copyToChannel(bl, 0); b.copyToChannel(br, 1); this.buf = b;
+  }
+};
+Eng.meters = function () {
+  if (!this.ctx) return null;
+  if (!this.an) {
+    this.an = {}; this.anBuf = new Float32Array(1024);
+    for (const k of ['music', 'drums', 'clickBus']) { const a = this.ctx.createAnalyser(); a.fftSize = 1024; this[k].connect(a); this.an[k] = a; }
+  }
+  const out = {};
+  for (const [k, a] of Object.entries(this.an)) { a.getFloatTimeDomainData(this.anBuf); let m = 0; for (let i = 0; i < 1024; i += 2) { const v = Math.abs(this.anBuf[i]); if (v > m) m = v; } out[k] = m; }
+  return out;
+};
+
+// ---------------- the jam list and the songs on this phone ----------------
 let JAM = [];
-const App = { song: null, songs: [], view: 'vSongs', idle: 'nothing' };
+const App = { view: 'vLib', song: null, songs: [], over: null, selSec: null, overDirty: true, secTimes: [], hitT: null, hitK: null };
+const ART = ['#ff3d5a', '#ff8a3d', '#ffc53d', '#34e1c8', '#62b6ff', '#8b8bff', '#ff7aa0'];
 
-async function hashBuf(ab) {
-  try { const h = await crypto.subtle.digest('SHA-256', ab); return [...new Uint8Array(h)].slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join(''); }
-  catch (e) { return 'f' + ab.byteLength.toString(16) + '-' + Date.now().toString(36); }
-}
-function monoOf(buf) { const L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L; const m = new Float32Array(L.length); for (let i = 0; i < m.length; i++) m[i] = 0.5 * (L[i] + R[i]); return m; }
-async function analyzeBuffer(buf, prior, prog) { const mono = monoOf(buf); const r = await Work.run({ kind: 'analyze', mono, sr: buf.sampleRate, prior }, [mono.buffer], prog); return r.map; }
-async function peaksOf(buf, cols) { const mono = monoOf(buf); return (await Work.run({ kind: 'peaks', mono, cols }, [mono.buffer])).peaks; }
-function gridFromMap(map) { return { beats: map.beats.map((b) => b + (map.nudge || 0)), beatsPerBar: map.beatsPerBar, downbeat: map.downbeat }; }
-function decode(ab) { return new Promise((res, rej) => { const p = Eng.ctx.decodeAudioData(ab, res, rej); if (p && p.then) p.then(res, rej); }); }
-
-async function addFile(file, jamId) {
-  await Eng.init(); Eng.unlock();
-  $('addBusy').hidden = false; $('addMsg').textContent = t('reading'); setBar('addBar', 0.05);
+// ID3v2 title and artist, so a file named "track 03.mp3" still finds its place in the jam list
+function id3(ab) {
   try {
-    const ab = await file.arrayBuffer();
-    const id = await hashBuf(ab);
-    const buf = await decode(ab.slice(0));
-    $('addMsg').textContent = t('finding');
-    const norm = (x) => String(x).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '');
-    if (!jamId) { const fn = norm(file.name); const hit = JAM.find((j) => norm(j.title).length > 3 && fn.includes(norm(j.title))); if (hit) jamId = hit.id; }
-    const jam = jamId ? JAM.find((j) => j.id === jamId) : null;
-    const prior = jam ? { bpm: jam.bpm, beatsPerBar: jam.beatsPerBar, sections: jam.sections } : {};
-    const map = await analyzeBuffer(buf, prior, (p) => setBar('addBar', 0.1 + 0.85 * p));
-    const name = file.name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim();
-    map.confirmed = !!jam;
-    const rec = { id, title: jam ? jam.title : name, artist: jam ? jam.artist : '', jam: jamId || null, blob: new Blob([ab], { type: file.type || 'audio/mpeg' }), map, added: Date.now() };
-    await Store.putSong(rec);
-    setBar('addBar', 1);
-    await renderLibrary();
-    show('vPlay');
-    await openSong(rec, buf);
-  } catch (e) {
-    console.error(e); toast(t('fileFail'), 4000);
-  } finally { setTimeout(() => { $('addBusy').hidden = true; }, 400); }
+    const u = new Uint8Array(ab, 0, Math.min(ab.byteLength, 262144));
+    if (u[0] !== 0x49 || u[1] !== 0x44 || u[2] !== 0x33) return {};
+    const ver = u[3], size = (u[6] << 21) | (u[7] << 14) | (u[8] << 7) | u[9], out = {};
+    let p = 10; const end = Math.min(u.length, 10 + size);
+    const txt = (a, b) => { const enc = u[a]; const body = u.subarray(a + 1, b); let s; if (enc === 1 || enc === 2) s = new TextDecoder(enc === 2 ? 'utf-16be' : 'utf-16').decode(body); else if (enc === 3) s = new TextDecoder('utf-8').decode(body); else s = new TextDecoder('latin1').decode(body); return s.replace(/\0+$/g, '').replace(/\0/g, ' ').trim(); };
+    while (p + 10 < end) {
+      const id = String.fromCharCode(u[p], u[p + 1], u[p + 2], u[p + 3]);
+      if (!/^[A-Z0-9]{4}$/.test(id)) break;
+      const sz = ver === 4 ? (u[p + 4] << 21) | (u[p + 5] << 14) | (u[p + 6] << 7) | u[p + 7] : (u[p + 4] << 24) | (u[p + 5] << 16) | (u[p + 6] << 8) | u[p + 7];
+      if (sz <= 0 || p + 10 + sz > end) break;
+      if (id === 'TIT2') out.title = txt(p + 10, p + 10 + sz);
+      if (id === 'TPE1') out.artist = txt(p + 10, p + 10 + sz);
+      p += 10 + sz;
+    }
+    return out;
+  } catch (e) { return {}; }
 }
-function setBar(id, f) { $(id).style.width = Math.round(clamp(f, 0, 1) * 100) + '%'; }
+function matchJam(...names) {
+  let best = null;
+  for (const n of names) { if (!n) continue; const fn = norm(n); for (const j of JAM) { const t = norm(j.title); if (t.length > 3 && fn.includes(t) && (!best || t.length > norm(best.title).length)) best = j; } }
+  return best;
+}
+const jamPrior = (jam) => jam ? { bpm: jam.bpm, beatsPerBar: jam.beatsPerBar, sections: jam.sections } : null;
 
-async function demoRecord() {
-  const rec = await Store.getSong('demo');
-  if (rec && rec.map && rec.map.version === 1) return rec;
-  let map = null; try { map = await (await fetch('demo-map.json')).json(); } catch (e) {}
-  if (map) map.confirmed = true;
-  return { id: 'demo', title: "Let's Go Fishin'", artist: 'Karissa Hobbs', demo: true, map, added: 0 };
-}
+// ---------------- the pipeline: every song that comes in is processed by itself ----------------
+const Pipe = {
+  busy: false, cur: null, stage: '', prog: 0, t0: 0, rtf: null,
+  async addFiles(files, jamId) {
+    const list = [...files]; if (!list.length) return;
+    let added = 0, again = 0;
+    for (const f of list) {
+      try {
+        const ab = await f.arrayBuffer();
+        const id = await hashBuf(ab), old = await Store.songs.get(id);
+        if (old && old.status !== 'error') { again++; continue; }
+        const tag = id3(ab);
+        const jam = jamId ? JAM.find((j) => j.id === jamId) : matchJam(tag.title, f.name);
+        const fname = f.name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim();
+        // a song already processed for the same jam slot is replaced by the new file
+        if (jam) for (const s of App.songs) if (s.jam === jam.id && s.id !== id) await removeSong(s.id);
+        await Store.blobs.put(id, new Blob([ab], { type: f.type || 'audio/mpeg' }));
+        await Store.songs.put(id, { id, title: jam ? jam.title : (tag.title || fname), artist: jam ? jam.artist : (tag.artist || ''), jam: jam ? jam.id : null, file: f.name, added: Date.now() + added, status: 'queued' });
+        added++;
+      } catch (e) { console.warn(e); toast('No pude leer ' + f.name, 4000); }
+    }
+    // the practice song steps aside for his songs
+    if (added && this.cur && this.cur.demo) { this.preempt = true; Sep.abort(); }
+    if (again) toast(again === 1 ? 'Esa canción ya estaba lista' : `${again} ya estaban listas`);
+    await renderLib();
+    this.kick();
+  },
+  async next() {
+    const all = (await Store.songs.all()).filter((s) => s.status === 'queued');
+    // jam songs first, the practice song last
+    all.sort((a, b) => (a.demo ? 1 : 0) - (b.demo ? 1 : 0) || (a.jam ? 0 : 1) - (b.jam ? 0 : 1) || a.added - b.added);
+    return all[0] || null;
+  },
+  async kick() {
+    if (this.busy) return; this.busy = true; Awake.on();
+    try {
+      for (let rec; (rec = await this.next());) await this.process(rec);
+    } finally {
+      this.busy = false; this.cur = null; Sep.release(); if (!Eng.playing) Awake.off(); renderWork(); renderLib();
+    }
+  },
+  set(stage, p) { this.stage = stage; this.prog = p; renderWork(); },
+  async process(rec) {
+    this.cur = rec; rec.status = 'working'; await Store.songs.put(rec.id, rec); renderLib();
+    this.t0 = performance.now();
+    try {
+      this.set('Leyendo el audio', 0.01);
+      const blob = await Store.blobs.get(rec.id);
+      const { L, R } = await decode44(await blob.arrayBuffer());
+      const dur = L.length / SR;
+      this.dur = dur;
+      this.set('Sacando la batería', 0.05);
+      const ts = performance.now();
+      const { dl, dr } = await Sep.separate(L, R, (p) => this.set('Sacando la batería', 0.05 + 0.8 * p));
+      this.rtf = (performance.now() - ts) / 1000 / dur;
+      await Store.stems.put(rec.id, { dl: toI16(dl), dr: toI16(dr) });
+      this.set('Aprendiendo cada golpe del baterista', 0.86);
+      const jam = rec.jam ? JAM.find((j) => j.id === rec.jam) : null;
+      const prior = jamPrior(jam) || rec.prior || {};
+      const r = await Ana.run({ kind: 'analyze', L, R, dl, dr, sr: SR, prior }, [L.buffer, R.buffer, dl.buffer, dr.buffer], (p) => this.set('Aprendiendo cada golpe del baterista', 0.86 + 0.13 * p));
+      const h = r.hits;
+      rec.map = r.map; rec.peaks = r.peaks; rec.dur = dur; rec.ep = Sep.ep;
+      rec.hits = { t: Float64Array.from(h, (x) => x.t), k: Uint8Array.from(h, (x) => x.k), v: Float32Array.from(h, (x) => x.v) };
+      rec.ms = Math.round(performance.now() - this.t0);
+      rec.status = 'ready'; delete rec.err;
+      await Store.songs.put(rec.id, rec);
+      this.set('Lista', 1);
+    } catch (e) {
+      if (this.preempt) { this.preempt = false; rec.status = 'queued'; await Store.songs.put(rec.id, rec); return; }
+      console.error(e);
+      rec.status = 'error'; rec.err = String(e && e.message || e).slice(0, 140);
+      await Store.songs.put(rec.id, rec);
+      toast('No pude procesar ' + rec.title, 4500);
+    }
+    this.preempt = false;
+    await renderLib();
+  },
+  eta() {
+    if (!this.cur || this.prog <= 0.06) return '';
+    const el = (performance.now() - this.t0) / 1000, left = el / this.prog * (1 - this.prog);
+    return left < 50 ? 'menos de 1 min' : `≈ ${Math.round(left / 60)} min`;
+  },
+};
+async function removeSong(id) { await Store.songs.del(id); await Store.blobs.del(id); await Store.stems.del(id); }
 
-async function openSong(rec, decoded) {
-  await Eng.init();
-  Eng.stop(); Eng.loop = null; App.customLoop = null; App.selSec = null; $('btnLoop').setAttribute('aria-pressed', 'false');
-  const token = (App.openToken = (App.openToken || 0) + 1);
-  App.song = rec; App.peaks = null; App.secTimes = null; peakMax = 0;
-  setHeader();
-  setPlayEnabled(false);
-  setIdle('loading');
-  let buf = decoded;
-  if (!buf) {
-    const ab = rec.blob ? await rec.blob.arrayBuffer() : await (await fetch('demo.mp3')).arrayBuffer();
-    buf = await decode(ab);
-  }
-  if (token !== App.openToken) return;
-  if (!rec.map) {
-    setIdle('listening');
-    rec.map = await analyzeBuffer(buf, rec.demo ? { bpm: 89 } : {}, (p) => { if (App.idle === 'listening') $('nextLine').textContent = t('findingBeat', { p: Math.round(p * 100) }); });
-    await Store.putSong(rec);
-  }
-  if (token !== App.openToken) return;
-  App.buf = buf;
-  await Eng.setSong(buf);
-  applyMap();
-  App.peaks = await peaksOf(buf, 1200);
-  if (token !== App.openToken) return;
-  Eng.segSong = 0;
-  App.overDirty = true;
-  setPlayEnabled(true);
-  setIdle('ready');
-  showPosition(0);
-  Store.set('lastSong', rec.id);
-  updateWith();
-  separate(buf, rec.id);
+// ---------------- library ----------------
+function ring(p) { const r = 22, c = 2 * Math.PI * r; return `<svg class="ring" viewBox="0 0 52 52"><circle cx="26" cy="26" r="${r}" fill="none" stroke="rgb(255 255 255/.18)" stroke-width="4"/><circle cx="26" cy="26" r="${r}" fill="none" stroke="#34e1c8" stroke-width="4" stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - p)}" transform="rotate(-90 26 26)"/></svg>`; }
+async function bestOf(id) { const h = await Store.get('hist:' + id, []); return h.length ? Math.max(...h.map((x) => x.score)) : null; }
+async function songRow(s, jam, i) {
+  const color = ART[i % ART.length];
+  const title = esc(jam ? jam.title : s.title), artist = esc(jam ? jam.artist : s.artist || '');
+  const letter = esc((jam ? jam.title : s.title || '?').trim()[0] || '?').toUpperCase();
+  let sub, btn = '', art = `<span class="art" style="background:linear-gradient(135deg,${color},${color}88)">${letter}</span>`, data = '';
+  if (!s) { sub = `${artist} · <span style="color:var(--ink3)">falta el archivo</span>`; btn = `<span class="go pill">Cargar</span>`; data = `data-load="${jam.id}"`; }
+  else if (s.status === 'ready') {
+    const best = await bestOf(s.id);
+    sub = `${artist ? artist + ' · ' : ''}${Math.round(s.map.bpm)} BPM${best != null ? ` · <b>mejor ${best}%</b>` : ''}`;
+    btn = `<span class="pill ok">Lista</span>`; data = `data-open="${s.id}"`;
+  } else if (s.status === 'working') {
+    const p = Pipe.cur && Pipe.cur.id === s.id ? Pipe.prog : 0;
+    art = `<span class="art" style="background:var(--s3)">${ring(p)}<span style="position:relative;font-size:13px;font-family:Inter">${Math.round(p * 100)}%</span></span>`;
+    sub = esc(Pipe.cur && Pipe.cur.id === s.id ? Pipe.stage : 'Procesando');
+  } else if (s.status === 'queued') { sub = `${artist ? artist + ' · ' : ''}en fila, va sola`; btn = `<span class="pill">En fila</span>`; }
+  else { sub = `<span style="color:var(--bad)">${esc(s.err && !/^(null|undefined)$/.test(s.err) ? s.err : 'No se pudo procesar')}</span>`; btn = `<span class="go pill">Reintentar</span>`; data = `data-retry="${s.id}"`; }
+  return `<button class="song" ${data} ${s ? `data-id="${s.id}"` : ''}>${art}<span><h3>${title}</h3><p>${sub}</p></span>${btn}</button>`;
 }
-async function openLast() {
-  if (App.song || App.opening) return;
-  App.opening = true;
-  try {
-    await Eng.init();
-    const id = await Store.get('lastSong', 'demo');
-    const rec = (id !== 'demo' && await Store.getSong(id)) || await demoRecord();
-    await openSong(rec);
-    if (rec.demo) { await Store.putSong(rec); renderLibrary(); }
-  } catch (e) { console.error(e); toast(t('openFail')); } finally { App.opening = false; }
+let libGen = 0;
+async function renderLib() {
+  const gen = ++libGen;
+  const songs = (await Store.songs.all()).sort((a, b) => a.added - b.added);
+  if (gen !== libGen) return;
+  App.songs = songs;
+  const rows = []; let have = 0;
+  for (let i = 0; i < JAM.length; i++) { const j = JAM[i], s = songs.find((x) => x.jam === j.id); if (s && s.status === 'ready') have++; rows.push(await songRow(s, j, i)); }
+  const others = songs.filter((s) => !s.jam);
+  const orows = []; for (let i = 0; i < others.length; i++) orows.push(await songRow(others[i], null, i + 3));
+  if (gen !== libGen) return;
+  $('jamList').innerHTML = rows.join('');
+  $('otherList').innerHTML = orows.join('');
+  $('otherHead').hidden = !others.length;
+  $('jamCount').textContent = `${have} de ${JAM.length} listas`;
+  const pending = songs.filter((s) => s.status === 'queued' || s.status === 'working').length;
+  $('libSub').textContent = pending ? `Procesando ${pending} ${pending === 1 ? 'canción' : 'canciones'}. Deja Bandhub abierto.` : have === JAM.length ? 'Las 7 del jam, listas para tocar.' : 'Tu banda, sin la batería. Tú la tocas.';
+  $('hero').querySelector('h2').textContent = have ? 'Agrega más canciones' : 'Carga tus canciones';
+  $('hero').classList.toggle('compact', songs.some((s) => !s.demo));
+  renderWork();
 }
-
-async function separate(buf, id) {
-  $('rDrums').disabled = true; $('sepBusy').hidden = false; setBar('sepBar', 0);
-  const L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
-  try {
-    const r = await Work.run({ kind: 'separate', left: L.slice(), right: R.slice(), sr: buf.sampleRate }, null, (p) => setBar('sepBar', p));
-    if (!App.song || App.song.id !== id) return;
-    await Eng.setSeparated(r.hl, r.hr, r.pl, r.pr);
-    $('rDrums').disabled = false; $('sepBusy').hidden = true;
-    applyGains();
-  } catch (e) { console.error(e); $('sepBusy').hidden = true; }
+let workT = 0;
+function renderWork() {
+  const on = !!Pipe.cur; $('work').hidden = !on; if (!on) return;
+  $('wkTitle').textContent = Pipe.cur.title; $('wkPct').textContent = Math.round(Pipe.prog * 100) + '%';
+  const queued = App.songs.filter((s) => s.status === 'queued').length;
+  $('wkStage').textContent = `${Pipe.stage}${Pipe.eta() ? ' · ' + Pipe.eta() : ''}${queued ? ` · después ${queued} más` : ''}`;
+  $('wkBar').style.width = (Pipe.prog * 100).toFixed(1) + '%';
+  // the ring on the row moves too, at most a few times a second
+  if (performance.now() - workT > 400) { workT = performance.now(); const row = document.querySelector(`.song[data-id="${Pipe.cur.id}"] .art`); if (row) row.innerHTML = `${ring(Pipe.prog)}<span style="position:relative;font-size:13px;font-family:Inter">${Math.round(Pipe.prog * 100)}%</span>`; const p = document.querySelector(`.song[data-id="${Pipe.cur.id}"] p`); if (p) p.textContent = Pipe.stage; }
 }
-
-function applyMap() {
-  const m = App.song.map;
-  Eng.grid = gridFromMap(m);
-  const bpb = m.beatsPerBar, beats = Eng.grid.beats;
-  Eng.sections = m.sections;
-  App.secTimes = m.sections.map((s) => {
-    const a = beats[m.downbeat + s.bar * bpb], bi = m.downbeat + (s.bar + s.bars) * bpb;
-    const b = beats[bi] != null ? beats[bi] : Eng.duration;
-    return { ...s, t0: a != null ? a : 0, t1: b };
-  });
-  App.bpm = m.bpm;
-  updateTempoLabel();
-  renderChips();
-  App.overDirty = true;
-  mapInfo();
-  setHeader();
-  updateCheck();
-  if (App.selSec != null && App.selSec >= m.sections.length) App.selSec = null;
-}
-function mapInfo() {
-  const m = App.song && App.song.map; if (!m) return;
-  $('fxMeter').textContent = t('meter', { n: m.beatsPerBar });
-  $('fxInfo').textContent = t('mapInfo', { bpm: m.bpm.toFixed(1), n: m.sections.length, src: t(m.sectionSource === 'chart' ? 'fromChart' : 'byEar'), nudge: m.nudge ? t('nudged', { ms: Math.round(m.nudge * 1000) }) : '' });
-}
-async function saveMap() { if (App.song) { await Store.putSong(App.song); applyMap(); if (!Eng.playing) showPosition(Eng.segSong); } }
-
-// ---------------- library view ----------------
-async function renderLibrary() {
-  const all = (await Store.allSongs()).filter((s) => !s.demo && s.id !== 'demo').sort((a, b) => b.added - a.added);
-  App.songs = all;
-  const demo = await demoRecord();
-  const row = (s) => {
-    const m = s.map; const info = m ? `${Math.round(m.bpm)} BPM · ${m.sections.length} ${t('parts')}` : t('practiceSong');
-    const badge = s.demo ? `<span class="badge">${esc(t('demoBadge'))}</span>` : '';
-    return `<div class="song"><div class="art">${esc((s.title || '?').slice(0, 1).toUpperCase())}</div><div><h3>${esc(s.title)}${badge}</h3><p>${esc(s.artist ? s.artist + ' · ' : '')}${esc(info)}</p></div><button class="primary" data-open="${esc(s.id)}">${esc(t('open'))}</button></div>`;
-  };
-  $('mySongs').innerHTML = [...all, demo].map(row).join('');
-  const have = new Set(all.map((s) => s.jam).filter(Boolean));
-  const missing = JAM.filter((j) => !have.has(j.id));
-  $('jamHead').hidden = !missing.length;
-  $('jamSongs').innerHTML = missing.map((j) => `<div class="song"><div class="art">${esc(j.title.slice(0, 1))}</div><div><h3>${esc(j.title)}</h3><p>${esc(j.artist)} · ~${Math.round(j.bpm)} BPM</p></div><button class="ghost" data-jam="${esc(j.id)}">${esc(t('addFile'))}</button></div>`).join('');
-}
-$('vSongs').addEventListener('click', async (e) => {
-  const o = e.target.closest('[data-open]'), j = e.target.closest('[data-jam]');
-  if (o) {
-    await Eng.init(); Eng.unlock();
-    const id = o.dataset.open;
-    if (App.song && App.song.id === id && App.secTimes) { show('vPlay'); return; }
-    const rec = id === 'demo' ? await demoRecord() : await Store.getSong(id);
-    App.song = rec;
-    show('vPlay');
-    try { await openSong(rec); if (id === 'demo') { await Store.putSong(rec); renderLibrary(); } } catch (err) { console.error(err); toast(t('openFail')); }
-  } else if (j) { App.pendingJam = j.dataset.jam; $('file').click(); }
+let loadSlot = null;
+$('btnAdd').addEventListener('click', () => { loadSlot = null; $('file').value = ''; $('file').click(); });
+$('file').addEventListener('change', (e) => { const fs = e.target.files; if (fs && fs.length) Pipe.addFiles(fs, loadSlot); loadSlot = null; });
+$('vLib').addEventListener('click', async (e) => {
+  const b = e.target.closest('.song'); if (!b) return;
+  if (b.dataset.load) { loadSlot = b.dataset.load; $('file').value = ''; $('file').removeAttribute('multiple'); $('file').click(); setTimeout(() => $('file').setAttribute('multiple', ''), 500); return; }
+  if (b.dataset.retry) { const s = await Store.songs.get(b.dataset.retry); s.status = 'queued'; await Store.songs.put(s.id, s); await renderLib(); Pipe.kick(); return; }
+  if (b.dataset.open) openSong(b.dataset.open);
+  else if (b.dataset.id) toast(Pipe.cur && Pipe.cur.id === b.dataset.id ? 'Se está procesando. Ya casi.' : 'En fila: se procesa sola cuando termine la anterior');
 });
-$('btnAdd').addEventListener('click', () => { App.pendingJam = null; $('file').click(); });
-$('file').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) addFile(f, App.pendingJam); });
 
-// ---------------- play view ----------------
-function setHeader() {
-  const v = App.view;
-  if (v === 'vPlay') { if (App.song) { $('hdTitle').textContent = App.song.title; $('hdSub').textContent = App.song.artist || t('yourFile'); } else { $('hdTitle').textContent = t('hdNothing'); $('hdSub').textContent = t('subNothing'); } }
-  if (v === 'vTrain') { $('hdTitle').textContent = t('hdTrain'); $('hdSub').textContent = t('subTrain'); }
-  if (v === 'vSongs') { $('hdTitle').textContent = t('hdSongs'); $('hdSub').textContent = t('subSongs'); }
-  $('btnEdit').hidden = v !== 'vPlay' || !App.song || !App.secTimes;
+// ---------------- player ----------------
+function show(v) { App.view = v; for (const el of document.querySelectorAll('.view')) el.classList.toggle('on', el.id === v); if (v === 'vLib') renderLib(); }
+const gridFromMap = (m) => ({ beats: m.beats, beatsPerBar: m.beatsPerBar, downbeat: m.downbeat });
+async function resampleTo(x, from, to) {
+  const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  const n = Math.ceil(x[0].length * to / from), c = new OAC(2, n, to), b = c.createBuffer(2, x[0].length, from);
+  b.copyToChannel(x[0], 0); b.copyToChannel(x[1], 1);
+  const s = c.createBufferSource(); s.buffer = b; s.connect(c.destination); s.start();
+  const r = await (c.startRendering.length ? new Promise((res) => { c.oncomplete = (e) => res(e.renderedBuffer); c.startRendering(); }) : c.startRendering());
+  return [r.getChannelData(0).slice(), r.getChannelData(1).slice()];
 }
-function setIdle(k) {
-  App.idle = k;
-  if (Eng.playing) return;
-  const map = { nothing: ['hdNothing', 'subNothing'], loading: ['loading', ''], listening: ['listening', ''], ready: ['ready', 'pressPlay'] }[k] || ['ready', 'pressPlay'];
-  $('secName').textContent = t(map[0]); $('nextLine').textContent = map[1] ? t(map[1]) : '';
-  setHeader();
+let openGen = 0;
+async function openSong(id) {
+  const gen = ++openGen;
+  const rec = await Store.songs.get(id); if (!rec || rec.status !== 'ready') return;
+  await Eng.init(); Eng.unlock(); Coach.stopTake(true);
+  App.song = rec; App.selSec = null; App.ready = false;
+  $('pTitle').textContent = rec.title; $('pSub').textContent = 'Abriendo…';
+  $('secName').textContent = 'Abriendo'; $('barBeat').textContent = ''; $('nextLine').textContent = '';
+  show('vPlay'); setPlayEnabled(false);
+  try {
+    const blob = await Store.blobs.get(id), st = await Store.stems.get(id);
+    const { L, R } = await decode44(await blob.arrayBuffer());
+    const n = Math.min(L.length, st.dl.length);
+    let dl = toF32(st.dl.subarray(0, n)), dr = toF32(st.dr.subarray(0, n));
+    let bl = new Float32Array(n), br = new Float32Array(n);
+    for (let i = 0; i < n; i++) { bl[i] = L[i] - dl[i]; br[i] = R[i] - dr[i]; }
+    let sr = SR;
+    const csr = Eng.ctx.sampleRate;
+    if (csr !== SR) { [bl, br] = await resampleTo([bl, br], SR, csr); [dl, dr] = await resampleTo([dl, dr], SR, csr); sr = csr; }
+    if (gen !== openGen) return;
+    await Eng.setStems(bl, br, dl, dr, sr);
+    const m = rec.map;
+    Eng.grid = gridFromMap(m); Eng.sections = m.sections;
+    App.secTimes = m.sections.map((s) => m.beats[m.downbeat + s.bar * m.beatsPerBar] ?? 0);
+    App.secTimes[0] = Math.min(App.secTimes[0], 0);
+    App.hitT = rec.hits.t; App.hitK = rec.hits.k;
+    Eng.setLoop(null); $('btnLoop').setAttribute('aria-pressed', 'false');
+    $('pSub').textContent = `${rec.artist ? rec.artist + ' · ' : ''}${Math.round(m.bpm)} BPM · ${rec.hits.t.length} golpes`;
+    App.ready = true; App.overDirty = true; App.lastPos = 0;
+    Coach.prepare(rec);
+    renderChips(); updateTempoLabel(); setPlayEnabled(true);
+    await Store.set('last', id);
+  } catch (e) { console.error(e); toast('No pude abrir la canción', 4000); show('vLib'); }
 }
-function setPlayEnabled(on) { for (const id of ['btnPlay', 'btnBack', 'btnLoop', 'rTempo', 'tMinus', 'tPlus']) $(id).disabled = !on; }
-function updateTempoLabel() { const p = Math.round(Eng.rate * 100); $('vTempo').textContent = `${p}% · ${Math.round((App.bpm || 120) * Eng.rate)} BPM`; }
+function setPlayEnabled(on) { for (const id of ['btnPlay', 'btnBack', 'btnLoop', 'btnCoach']) $(id).disabled = !on; }
+function setPlayIcon() {
+  const p = Eng.playing;
+  $('icPlay').innerHTML = p ? '<rect x="6" y="5" width="4.5" height="14" rx="1.2"/><rect x="13.5" y="5" width="4.5" height="14" rx="1.2"/>' : '<path d="M7 4.5v15l13-7.5z"/>';
+  $('txtPlay').textContent = p ? 'Parar' : 'Tocar';
+}
+const posNow = () => Eng.playing ? Eng.songNow(Eng.ctx.currentTime - Eng.outLat()) : Eng.segSong;
+function secAt(t) { const st = App.secTimes; let k = 0; for (let i = 0; i < st.length; i++) if (st[i] <= t + 1e-3) k = i; return k; }
+function secEnd(k) { return k + 1 < App.secTimes.length ? App.secTimes[k + 1] : Eng.duration; }
 function renderChips() {
-  const ts = App.secTimes || [];
-  $('chips').innerHTML = ts.map((s, i) => `<button class="chip${App.selSec === i && Eng.loop ? ' sel' : ''}" data-sec="${i}"><span class="sw" style="background:${secColor(s.label)}"></span>${esc(tl(s.label))}<span class="n">${s.bars}</span></button>`).join('');
+  const m = App.song.map, sc = Coach.lastSecs || [];
+  $('chips').innerHTML = m.sections.map((s, i) => `<button class="chip${App.selSec === i ? ' sel' : ''}" data-i="${i}"><span class="sw" style="background:${secColor(s.label)}"></span>${esc(secName(s.label))}${sc[i] != null ? ` <span class="sc">${sc[i]}%</span>` : ''}</button>`).join('');
 }
 $('chips').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-sec]'); if (!b) return;
-  const i = +b.dataset.sec, s = App.secTimes[i];
-  App.selSec = i; App.customLoop = null;
-  if (Eng.loop) Eng.setLoop([s.t0, s.t1]);
-  Eng.seek(s.t0);
+  const b = e.target.closest('.chip'); if (!b) return;
+  const i = +b.dataset.i;
+  App.selSec = App.selSec === i && !Eng.loop ? null : i;
+  if (Eng.loop) Eng.setLoop(App.selSec != null ? [App.secTimes[App.selSec], secEnd(App.selSec)] : null);
+  if (App.selSec != null) Eng.seek(Math.max(0, App.secTimes[i]));
+  if (!Eng.loop && App.selSec == null) $('btnLoop').setAttribute('aria-pressed', 'false');
   renderChips();
-  if (!Eng.playing) showPosition(s.t0);
 });
 async function togglePlay() {
+  if (!App.ready) return;
   await Eng.init(); Eng.unlock();
-  if (T.running) finishTake(true);
-  if (Eng.playing) { Eng.stop(); } else { Eng.clickMask = null; Eng.takeStartBar = 0; Eng.onBeatAt = playBeat; Eng.play(); }
+  if (Eng.playing) { Eng.stop(); Coach.endTake(); }
+  else { Coach.startRun(); Eng.play(); }
   setPlayIcon();
 }
 $('btnPlay').addEventListener('click', togglePlay);
-function setPlayIcon() { $('txtPlay').textContent = t(Eng.playing ? 'stop' : 'play'); $('icPlay').innerHTML = Eng.playing ? '<rect x="6" y="5" width="12" height="14" rx="2"/>' : '<path d="M7 4.5v15l13-7.5z"/>'; if (!Eng.playing && App.secTimes) showPosition(Eng.segSong); }
-Eng.onEnded = () => setPlayIcon();
 $('btnBack').addEventListener('click', () => {
-  const tt = Eng.playing ? Eng.songNow(Eng.ctx.currentTime) : Eng.segSong;
-  const ts = App.secTimes || []; let s = ts.findIndex((x) => tt >= x.t0 && tt < x.t1);
-  if (s > 0 && tt - ts[s].t0 < 1.5) s--;
-  const to = s >= 0 ? ts[s].t0 : 0;
-  if (Eng.playing) { Eng.stop(true); Eng.play(to); setPlayIcon(); } else { Eng.seek(to); showPosition(to); }
+  const p = posNow(), k = secAt(p), st = App.secTimes[k];
+  // tapping near the start of a part goes to the previous part
+  const to = p - st < 1.5 && k > 0 ? App.secTimes[k - 1] : st;
+  Eng.seek(Math.max(0, to)); Coach.jumped();
 });
 $('btnLoop').addEventListener('click', () => {
-  const on = $('btnLoop').getAttribute('aria-pressed') !== 'true';
-  $('btnLoop').setAttribute('aria-pressed', on);
-  if (on) {
-    const tt = Eng.playing ? Eng.songNow(Eng.ctx.currentTime) : Eng.segSong;
-    let i = App.selSec; if (i == null) { i = App.secTimes.findIndex((x) => tt >= x.t0 && tt < x.t1); if (i < 0) i = 0; }
-    App.selSec = i; const s = App.secTimes[i]; Eng.setLoop(App.customLoop || [s.t0, s.t1]);
-  } else { Eng.setLoop(null); App.customLoop = null; }
-  renderChips();
-  if (!Eng.playing) showPosition(Eng.segSong);
+  if (Eng.loop) { Eng.setLoop(null); $('btnLoop').setAttribute('aria-pressed', 'false'); toast('Sin repetir'); return; }
+  const k = App.selSec != null ? App.selSec : secAt(posNow()); App.selSec = k;
+  Eng.setLoop([Math.max(0, App.secTimes[k]), secEnd(k)]); $('btnLoop').setAttribute('aria-pressed', 'true');
+  renderChips(); toast(`Repitiendo ${secName(App.song.map.sections[k].label)}`);
 });
-function fillRange(r) { r.style.setProperty('--p', ((r.value - r.min) / (r.max - r.min) * 100) + '%'); }
-function bindRange(id, fn) { const r = $(id); r.addEventListener('input', () => { fillRange(r); fn(+r.value); }); fillRange(r); }
-function setRange(id, v) { const r = $(id); r.value = v; fillRange(r); r.dispatchEvent(new Event('input')); }
-bindRange('rTempo', (v) => { Eng.setRate(v / 100); updateTempoLabel(); Store.set('rate', v); });
-$('tMinus').addEventListener('click', () => setRange('rTempo', clamp(Math.ceil(+$('rTempo').value / 5) * 5 - 5, 50, 125)));
-$('tPlus').addEventListener('click', () => setRange('rTempo', clamp(Math.floor(+$('rTempo').value / 5) * 5 + 5, 50, 125)));
-bindRange('rDrums', (v) => { $('vDrums').textContent = v + '%'; applyGains(); });
-bindRange('rSong', (v) => { $('vSong').textContent = v + '%'; applyGains(); Store.set('song', v); });
-bindRange('rClick', (v) => { $('vClick').textContent = v + '%'; applyGains(); Store.set('click', v); });
-function applyGains() {
-  if (!Eng.ctx) return;
-  const song = +$('rSong').value / 100, drums = Eng.sep ? +$('rDrums').value / 100 : 1;
-  Eng.music.gain.value = song ** 1.6; Eng.drums.gain.value = (song * drums) ** 1.6; Eng.clickBus.gain.value = (+$('rClick').value / 100) ** 1.6 * 1.2;
-}
-function bindSeg(id, val, fn) {
-  const box = $(id); const set = (v) => { for (const b of box.children) b.setAttribute('aria-pressed', b.dataset.v === String(v)); };
-  set(val); box.addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b || b.disabled) return; set(b.dataset.v); fn(b.dataset.v); });
-  return set;
-}
-const setCount = bindSeg('segCount', 1, (v) => { Eng.countIn = +v; Store.set('count', +v); });
-const setClickM = bindSeg('segClick', 1, (v) => { Eng.clickMode = +v; Store.set('clickMode', +v); });
-const setVoice = bindSeg('segVoice', 1, (v) => { Eng.voiceOn = v === '1'; Store.set('voice', Eng.voiceOn); });
-function updateOpts() { setCount(Eng.countIn); setClickM(Eng.clickMode); setVoice(Eng.voiceOn ? 1 : 0); }
+$('btnBackLib').addEventListener('click', () => { if (Eng.playing) { Eng.stop(); Coach.endTake(); setPlayIcon(); } show('vLib'); });
+Eng.onEnded = () => { Coach.endTake(); setPlayIcon(); };
+Eng.onBeatAt = null;
 
-// beat events from the scheduler -> visual queue
-function playBeat(when, info) { Eng.beatQueue.push({ when, info }); }
+// ---------------- mixer ----------------
+const Mix = { band: 1, drums: 0, click: 0 };
+function applyGains() {
+  if (!Eng.ctx) return; const t = Eng.ctx.currentTime;
+  const g = (v) => v * v;
+  Eng.music.gain.setTargetAtTime(g(Mix.band), t, 0.02); Eng.drums.gain.setTargetAtTime(g(Mix.drums), t, 0.02); Eng.clickBus.gain.setTargetAtTime(g(Mix.click) * 0.9, t, 0.02);
+}
+function drawFaders() {
+  for (const f of document.querySelectorAll('.fader')) { const v = Mix[f.dataset.f]; f.querySelector('.lvl').style.height = (v * 100).toFixed(1) + '%'; f.querySelector('small').textContent = Math.round(v * 100) + '%'; f.classList.toggle('muted', v < 0.01); }
+  $('mixNote').textContent = Mix.drums < 0.05 ? 'Batería original apagada: la tocas tú' : 'Arrastra arriba o abajo';
+}
+for (const f of document.querySelectorAll('.fader')) {
+  let y0 = 0, v0 = 0, moved = false, id = null;
+  f.addEventListener('pointerdown', (e) => { id = e.pointerId; f.setPointerCapture(id); y0 = e.clientY; v0 = Mix[f.dataset.f]; moved = false; });
+  f.addEventListener('pointermove', (e) => { if (e.pointerId !== id) return; const dy = y0 - e.clientY; if (Math.abs(dy) > 3) moved = true; if (!moved) return; Mix[f.dataset.f] = clamp(v0 + dy / 120, 0, 1); applyGains(); drawFaders(); });
+  const up = (e) => { if (e.pointerId !== id) return; id = null; if (!moved) { const k = f.dataset.f; Mix[k] = Mix[k] > 0.05 ? 0 : (k === 'band' ? 1 : 0.8); applyGains(); drawFaders(); } Store.set('mix', { ...Mix }); };
+  f.addEventListener('pointerup', up); f.addEventListener('pointercancel', up);
+}
+
+// ---------------- tempo, count-in, voice ----------------
+function fillRange(r) { r.style.setProperty('--p', ((r.value - r.min) / (r.max - r.min) * 100) + '%'); }
+function updateTempoLabel() { const v = +$('rTempo').value; const bpm = App.song && App.song.map ? Math.round(App.song.map.bpm * v / 100) : null; $('vTempo').textContent = `${v}%${bpm ? ' · ' + bpm + ' BPM' : ''}`; fillRange($('rTempo')); }
+function setTempo(v) { v = clamp(Math.round(v), 50, 120); $('rTempo').value = v; Eng.setRate(v / 100); updateTempoLabel(); Store.set('rate', v); }
+$('rTempo').addEventListener('input', (e) => setTempo(+e.target.value));
+$('tMinus').addEventListener('click', () => setTempo(+$('rTempo').value - 5));
+$('tPlus').addEventListener('click', () => setTempo(+$('rTempo').value + 5));
+function segSet(id, v) { for (const b of $(id).querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.v === String(v))); }
+$('segCount').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; Eng.countIn = +b.dataset.v; segSet('segCount', Eng.countIn); Store.set('count', Eng.countIn); });
+$('segVoice').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; Coach.voice = +b.dataset.v; Eng.voiceOn = Coach.voice === 2; segSet('segVoice', Coach.voice); Store.set('voiceLvl', Coach.voice); });
+
+// ---------------- coach: hears every hit and compares it with the original drummer ----------------
+const NAIL = 0.030;           // within 30 ms counts as nailed
+const LAG = 0.16;             // a hit is judged this long after it passes, so late hits still arrive
+Mic.inLat = null;
+const micLat = () => (Mic.inLat != null ? Mic.inLat : 0.012) + Eng.outLat();
+const Coach = {
+  on: false, voice: 2, rec: null, take: null, ptr: 0, matched: new Map(), res: null, mine: [], recent: [], streak: 0, bestStreak: 0,
+  lastSecs: [], clickLog: [], lastPos: 0, lastSec: -1, pass: null, flash: null, heardAny: 0,
+  prepare(rec) {
+    this.rec = rec; const t = rec.hits.t, st = App.secTimes;
+    this.hitSec = new Uint8Array(t.length); let k = 0; for (let i = 0; i < t.length; i++) { while (k + 1 < st.length && t[i] >= st[k + 1]) k++; this.hitSec[i] = k; }
+    this.res = new Float32Array(t.length).fill(NaN);
+    this.lastSecs = []; this.take = null; this.reset();
+    Store.get('hist:' + rec.id, []).then((h) => { const last = h[h.length - 1]; if (last && App.song === rec) { this.lastSecs = []; for (const s of last.secs) if (s.i != null) this.lastSecs[s.i] = s.pct; renderChips(); } });
+    this.show();
+  },
+  reset() { this.matched.clear(); this.mine = []; this.recent = []; this.streak = 0; this.flash = null; this.res && this.res.fill(NaN); },
+  newTake() {
+    const n = App.song.map.sections.length;
+    this.take = { t0: Date.now(), rate: Eng.rate, secs: Array.from({ length: n }, () => ({ due: 0, hit: 0, nail: 0, errs: [] })), played: 0 };
+    this.bestStreak = 0;
+  },
+  lb(x) { const t = App.hitT; let lo = 0, hi = t.length; while (lo < hi) { const m = (lo + hi) >> 1; if (t[m] < x) lo = m + 1; else hi = m; } return lo; },
+  startRun() { if (!App.song) return; if (!this.take) this.newTake(); this.ptr = this.lb(Eng.segSong); this.lastPos = Eng.segSong; this.lastSec = secAt(Eng.segSong); this.pass = this.newPass(); this.clickLog = []; this.runStart = Date.now(); },
+  newPass() { return { due: 0, hit: 0, nail: 0, errs: [] }; },
+  jumped() { const p = posNow(); this.ptr = this.lb(p); this.matched.clear(); this.lastPos = p; this.lastSec = secAt(p); this.pass = this.newPass(); this.res && this.res.fill(NaN); this.mine = []; },
+  listening() { return this.on && Eng.playing && Eng.ctx.currentTime > (Eng.countEnd || 0); },
+  // a hit the microphone heard at audio-clock time tDet
+  hit(tDet, peak) {
+    if (!this.listening() || !App.hitT) return;
+    const tc = tDet - micLat();
+    if (tc < Eng.countEnd - 0.02) return;
+    // the phone also hears its own click: a quiet onset right on a click is the click
+    if (Mix.click > 0.05 && Mic.clickPeak && peak < Mic.clickPeak * 3) { for (const c of this.clickLog) if (Math.abs(tc - c) < 0.025) return; }
+    const s = Eng.songNow(tc), t = App.hitT;
+    this.heardAny++;
+    let j = this.lb(s); if (j >= t.length || (j > 0 && s - t[j - 1] < t[j] - s)) j--;
+    if (j < 0) return;
+    const prev = j > 0 ? t[j] - t[j - 1] : 1, nxt = j + 1 < t.length ? t[j + 1] - t[j] : 1;
+    const w = Math.min(0.06, 0.45 * Math.min(prev, nxt)), d = s - t[j];
+    const me = { s, err: Math.abs(d) <= w ? d : null, j, at: performance.now() };
+    if (me.err != null) {
+      const old = this.matched.get(j);
+      if (old == null || Math.abs(d) < Math.abs(old)) this.matched.set(j, d); else me.err = null;
+    }
+    this.mine.push(me); if (this.mine.length > 200) this.mine.splice(0, 60);
+    if (me.err != null) this.flash = me;
+  },
+  // runs every frame: judges the original hits that just passed
+  frame(pos) {
+    if (!App.song || !App.hitT) return;
+    const t = App.hitT, playing = Eng.playing;
+    // a jump (seek, loop wrap) restarts the judging at the new place
+    if (playing && (pos < this.lastPos - 0.3 || pos > this.lastPos + 1.0)) {
+      const wrapped = Eng.loop && this.lastPos > Eng.loop[1] - 0.6 && pos < Eng.loop[0] + 0.6;
+      if (wrapped) { this.flush(Eng.loop[1] + 1); this.sectionDone(this.lastSec); }
+      this.ptr = this.lb(pos); this.matched.clear(); this.res.fill(NaN); this.mine = []; this.pass = this.newPass(); this.lastSec = secAt(pos);
+    }
+    if (playing) {
+      this.flush(pos - LAG);
+      const k = secAt(pos - LAG);
+      if (k !== this.lastSec) { if (this.lastSec >= 0 && k === this.lastSec + 1) this.sectionDone(this.lastSec); this.lastSec = k; this.pass = this.newPass(); }
+    }
+    this.lastPos = pos;
+  },
+  flush(until) {
+    const t = App.hitT, on = this.listening();
+    while (this.ptr < t.length && t[this.ptr] < until) {
+      const j = this.ptr++;
+      if (!on) continue;
+      const k = this.hitSec[j], S = this.take && this.take.secs[k], err = this.matched.get(j);
+      this.matched.delete(j);
+      const P = this.pass;
+      if (S) S.due++; P.due++;
+      if (err != null) {
+        const nail = Math.abs(err) <= NAIL;
+        if (S) { S.hit++; S.errs.push(err); if (nail) S.nail++; } P.hit++; P.errs.push(err); if (nail) P.nail++;
+        this.res[j] = err; this.recent.push(err);
+        if (nail) { this.streak++; this.bestStreak = Math.max(this.bestStreak, this.streak); } else this.streak = 0;
+      } else { this.res[j] = Infinity; this.recent.push(null); this.streak = 0; }
+      if (this.recent.length > 48) this.recent.shift();
+    }
+  },
+  sectionDone(k) {
+    const P = this.pass; if (!P || P.due < 4 || P.hit < 3 || !this.on) return;
+    const pct = Math.round(100 * P.nail / P.due), mean = P.errs.reduce((a, b) => a + b, 0) / P.errs.length * 1000;
+    this.lastSecs[k] = pct; renderChips();
+    if (this.voice >= 1) {
+      const name = secName(App.song.map.sections[k].label);
+      const dir = Math.abs(mean) < 8 ? 'Pulso clavado.' : `Vas ${Math.round(Math.abs(mean))} milisegundos ${mean < 0 ? 'adelantado' : 'atrasado'}.`;
+      Voice.say(`${name}: ${pct} por ciento. ${dir}`, 650);
+    }
+  },
+  live() {
+    const r = this.recent, n = r.length; if (n < 4) return null;
+    let nail = 0, s = 0, m = 0; for (const e of r) if (e != null) { m++; s += e; if (Math.abs(e) <= NAIL) nail++; }
+    return { pct: Math.round(100 * nail / n), mean: m ? s / m * 1000 : 0 };
+  },
+  show() {
+    const L = this.live();
+    $('vAcc').textContent = L ? L.pct + '%' : '–';
+    $('vPush').textContent = L ? (Math.abs(L.mean) < 1 ? '0' : (L.mean > 0 ? '+' : '−') + Math.round(Math.abs(L.mean))) : '–';
+    $('lPush').textContent = !L ? 'Pulso, ms' : Math.abs(L.mean) < 8 ? 'En el pulso' : L.mean < 0 ? 'Adelantado' : 'Atrasado';
+    $('vStreak').textContent = this.streak;
+    for (const id of ['stAcc', 'stPush', 'stStreak']) $(id).classList.toggle('live', this.listening());
+  },
+  async toggle() {
+    if (this.on) { this.on = false; Mic.stop(); this.updateBtn(); return; }
+    await Eng.init(); Eng.unlock(); Voice.prime();
+    const ok = await Mic.start(); if (!ok) return;
+    Mic.onHit = (t, p) => this.hit(t, p);
+    this.on = true; this.updateBtn();
+    if (Mic.inLat == null) toast('Tip: calibra el micrófono en Ajustes para medir al milisegundo', 4000);
+    if (Eng.playing) { this.newTake(); this.jumped(); }
+  },
+  updateBtn() {
+    $('btnCoach').setAttribute('aria-pressed', String(this.on)); $('meter').hidden = !this.on;
+    $('coachTx').textContent = this.on ? 'Te estoy oyendo. Toca con la canción y te digo cómo vas en cada parte.' : 'Te escucha tocar y te dice si vas adelantado, atrasado o clavado';
+  },
+  stopTake() { this.take = null; this.reset(); },
+  async endTake() {
+    const T = this.take; this.take = null;
+    if (!T || !App.song) { this.reset(); return; }
+    const secs = T.secs.map((s, i) => ({ ...s, i })).filter((s) => s.due >= 4);
+    const due = secs.reduce((a, s) => a + s.due, 0), hit = secs.reduce((a, s) => a + s.hit, 0), nail = secs.reduce((a, s) => a + s.nail, 0);
+    if (hit < 8) { if (this.on && Date.now() - (this.runStart || 0) > 8000) toast(this.heardAny ? 'Muy pocos golpes junto al original para darte nota' : 'No oí la batería. Acerca el teléfono al kit.', 4000); this.reset(); return; }
+    const score = Math.round(100 * nail / due);
+    const errsAll = secs.flatMap((s) => s.errs), mean = errsAll.reduce((a, b) => a + b, 0) / errsAll.length * 1000;
+    const rows = secs.map((s) => ({ i: s.i, label: App.song.map.sections[s.i].label, pct: Math.round(100 * s.nail / s.due), mean: s.errs.length ? Math.round(s.errs.reduce((a, b) => a + b, 0) / s.errs.length * 1000) : 0, due: s.due }));
+    const key = 'hist:' + App.song.id, hist = await Store.get(key, []);
+    const today = todayKey(), before = hist.filter((h) => h.day !== today);
+    const prevBest = before.length ? Math.max(...before.map((h) => h.score)) : null;
+    const entry = { ts: Date.now(), day: today, score, mean: Math.round(mean), rate: T.rate, streak: this.bestStreak, secs: rows };
+    hist.push(entry); if (hist.length > 300) hist.splice(0, hist.length - 300);
+    await Store.set(key, hist);
+    for (const r of rows) this.lastSecs[r.i] = r.pct; renderChips();
+    Results.open(entry, prevBest);
+    this.reset();
+  },
+  onInterrupt() { this.endTake(); },
+};
+
+// ---------------- the voice ----------------
+const Voice = {
+  v: null,
+  pick() { try { const vs = speechSynthesis.getVoices(); this.v = vs.find((x) => /es[-_](MX|US|419)/i.test(x.lang)) || vs.find((x) => /^es/i.test(x.lang)) || null; } catch (e) {} },
+  prime() { try { if (!window.speechSynthesis) return; this.pick(); const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) {} },
+  say(text, delay = 0) {
+    if (!window.speechSynthesis) return;
+    setTimeout(() => { try { if (!this.v) this.pick(); const u = new SpeechSynthesisUtterance(text); u.lang = this.v ? this.v.lang : 'es-MX'; if (this.v) u.voice = this.v; u.rate = 1.06; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) {} }, delay);
+  },
+};
+try { speechSynthesis.onvoiceschanged = () => Voice.pick(); } catch (e) {}
+
+// ---------------- results and progress ----------------
+const fmtMs = (m) => Math.abs(m) < 1 ? '0 ms' : `${m > 0 ? '+' : '−'}${Math.abs(m)} ms`;
+function openSheet(id) { $(id).classList.add('on'); }
+function closeSheet(id) { $(id).classList.remove('on'); }
+for (const id of ['shRes', 'shHist', 'shSet']) $(id).addEventListener('click', (e) => { if (e.target.id === id) closeSheet(id); });
+const Results = {
+  open(e, prevBest) {
+    const s = App.song;
+    $('resTitle').textContent = 'Tu toma';
+    $('resSub').textContent = `${s.title} · tempo ${Math.round(e.rate * 100)}% · mejor racha ${e.streak}`;
+    $('resScore').textContent = e.score + '%';
+    const d = prevBest == null ? null : e.score - prevBest;
+    $('resDelta').innerHTML = d == null ? 'Primera toma de esta canción.<br>Mañana, 1% mejor.' : d > 0 ? `<b>+${d}%</b> sobre tu mejor día.<br>Así se sube.` : d === 0 ? 'Igual que tu mejor día.<br>Uno más y lo pasas.' : `${d}% bajo tu mejor día (${prevBest}%).<br>Repite la parte más floja.`;
+    $('resDelta').insertAdjacentHTML('beforeend', `<br>Pulso: ${Math.abs(e.mean) < 8 ? 'clavado' : fmtMs(e.mean) + (e.mean < 0 ? ', adelantado' : ', atrasado')}`);
+    $('resSecs').innerHTML = e.secs.map((r) => `<div class="srow"><span>${esc(secName(r.label))}</span><span class="b"><i style="width:${r.pct}%;background:${r.pct >= 85 ? 'var(--ok)' : r.pct >= 65 ? 'var(--warn)' : 'var(--bad)'}"></i></span><span class="n">${r.pct}%</span><span class="m">${fmtMs(r.mean)}</span></div>`).join('');
+    const weak = [...e.secs].sort((a, b) => a.pct - b.pct)[0];
+    this.weak = weak && weak.pct < 90 ? weak : null;
+    $('resTip').textContent = this.weak ? `Lo que más suma: repetir ${secName(this.weak.label)} a 85% hasta pasar de 90.` : 'Todas las partes sobre 90%. Sube el tempo.';
+    $('resOk').textContent = this.weak ? `Practicar ${secName(this.weak.label)}` : 'Otra vez';
+    openSheet('shRes');
+    const say = `${e.score} por ciento.` + (this.weak ? ` Lo más flojo: ${secName(this.weak.label)}.` : ' Todo arriba de noventa.');
+    if (Coach.voice >= 1) Voice.say(say, 300);
+    Gemini.coach(e).then((txt) => { if (txt && $('shRes').classList.contains('on')) { $('resTip').textContent = txt; if (Coach.voice >= 1) Voice.say(txt, 200); } });
+  },
+};
+$('resOk').addEventListener('click', () => {
+  closeSheet('shRes');
+  const w = Results.weak;
+  if (w) { App.selSec = w.i; Eng.setLoop([Math.max(0, App.secTimes[w.i]), secEnd(w.i)]); $('btnLoop').setAttribute('aria-pressed', 'true'); setTempo(85); renderChips(); }
+  else { Eng.seek(0); }
+});
+$('btnHist').addEventListener('click', async () => {
+  if (!App.song) return;
+  const h = await Store.get('hist:' + App.song.id, []);
+  const days = new Map(); for (const e of h) days.set(e.day, Math.max(days.get(e.day) ?? 0, e.score));
+  const pts = [...days.entries()].slice(-30);
+  $('histSub').textContent = h.length ? `${App.song.title} · ${h.length} ${h.length === 1 ? 'toma' : 'tomas'} · ${days.size} ${days.size === 1 ? 'día' : 'días'}` : `${App.song.title}: aún no hay tomas. Prende el coach y toca.`;
+  openSheet('shHist');
+  requestAnimationFrame(() => drawHist(pts));
+  const last = h[h.length - 1];
+  $('histSecs').innerHTML = last ? last.secs.map((r) => `<div class="srow"><span>${esc(secName(r.label))}</span><span class="b"><i style="width:${r.pct}%;background:${r.pct >= 85 ? 'var(--ok)' : r.pct >= 65 ? 'var(--warn)' : 'var(--bad)'}"></i></span><span class="n">${r.pct}%</span><span class="m">${fmtMs(r.mean)}</span></div>`).join('') : '';
+});
+$('histOk').addEventListener('click', () => closeSheet('shHist'));
+function drawHist(pts) {
+  const cv = $('histCv'), d = devicePixelRatio || 1, w = cv.clientWidth * d, h = cv.clientHeight * d; cv.width = w; cv.height = h;
+  const g = cv.getContext('2d'); g.clearRect(0, 0, w, h);
+  g.strokeStyle = 'rgb(255 255 255/.08)'; g.lineWidth = d; g.fillStyle = '#6c6c7c'; g.font = `${11 * d}px Inter`;
+  for (const v of [50, 75, 100]) { const y = h - 16 * d - (v / 100) * (h - 30 * d); g.beginPath(); g.moveTo(28 * d, y); g.lineTo(w, y); g.stroke(); g.fillText(v + '%', 0, y + 4 * d); }
+  if (!pts.length) return;
+  const x = (i) => 34 * d + (pts.length === 1 ? (w - 40 * d) / 2 : i * (w - 44 * d) / (pts.length - 1)), y = (v) => h - 16 * d - (v / 100) * (h - 30 * d);
+  const gr = g.createLinearGradient(0, 0, w, 0); gr.addColorStop(0, '#ff3d5a'); gr.addColorStop(1, '#ff8a3d');
+  g.strokeStyle = gr; g.lineWidth = 3 * d; g.lineJoin = 'round'; g.beginPath(); pts.forEach(([, v], i) => (i ? g.lineTo(x(i), y(v)) : g.moveTo(x(i), y(v)))); g.stroke();
+  g.fillStyle = '#fff'; pts.forEach(([, v], i) => { g.beginPath(); g.arc(x(i), y(v), 4 * d, 0, 7); g.fill(); });
+  const [lastDay, lastV] = pts[pts.length - 1]; g.fillStyle = '#f4f4f7'; g.font = `700 ${13 * d}px Inter`; g.textAlign = 'right'; g.fillText(`${lastV}% · ${lastDay.slice(5).replace('-', '/')}`, w - 2 * d, y(lastV) - 10 * d);
+}
+
+// ---------------- optional: Gemini writes the coaching line ----------------
+const Gemini = {
+  key: '', model: '',
+  async models(key) {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=' + encodeURIComponent(key));
+    if (!r.ok) throw new Error(r.status === 400 || r.status === 403 ? 'La clave no sirve' : 'Google respondió ' + r.status);
+    const j = await r.json(), names = (j.models || []).filter((m) => (m.supportedGenerationMethods || []).includes('generateContent')).map((m) => m.name.replace('models/', ''));
+    const score = (n) => { const v = parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0); return v * 10 + (/flash/.test(n) ? 3 : 0) - (/lite|image|tts|live|audio|exp|preview|thinking/.test(n) ? 5 : 0); };
+    names.sort((a, b) => score(b) - score(a));
+    return names[0];
+  },
+  async ask(prompt, ms = 9000) {
+    if (!this.key || !this.model) return null;
+    const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), ms);
+    try {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${this.model}:generateContent?key=${encodeURIComponent(this.key)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { temperature: 0.6, maxOutputTokens: 120 } }), signal: ctl.signal });
+      if (!r.ok) return null;
+      const j = await r.json(); return ((j.candidates || [])[0]?.content?.parts || []).map((p) => p.text || '').join('').trim() || null;
+    } catch (e) { return null; } finally { clearTimeout(to); }
+  },
+  coach(e) {
+    if (!this.key) return Promise.resolve(null);
+    const s = App.song;
+    const data = { cancion: s.title, artista: s.artist, bpm: Math.round(s.map.bpm), tempoPracticado: Math.round(e.rate * 100) + '%', nota: e.score, pulsoMedioMs: e.mean, mejorRacha: e.streak, partes: e.secs.map((r) => ({ parte: secName(r.label), clavados: r.pct + '%', pulsoMs: r.mean })) };
+    return this.ask(`Eres el coach de batería de un baterista que practica tocando sobre la canción sin la batería original. "clavados" es el porcentaje de golpes del baterista original que tocó a menos de 30 ms; pulsoMs negativo es adelantado, positivo atrasado. Con estos datos, dile en español, en máximo dos frases cortas y directas, qué practicar ahora y cómo. Sin saludos ni elogios vacíos.\n${JSON.stringify(data)}`);
+  },
+};
+$('btnGem').addEventListener('click', async () => {
+  const key = $('gemKey').value.trim();
+  if (!key) { Gemini.key = ''; Gemini.model = ''; await Store.set('gemKey', ''); $('gemInfo').textContent = 'Apagado'; toast('Gemini apagado'); return; }
+  $('gemInfo').textContent = 'Probando…';
+  try {
+    const m = await Gemini.models(key); if (!m) throw new Error('Sin modelos disponibles');
+    Gemini.key = key; Gemini.model = m;
+    const r = await Gemini.ask('Responde solo con la palabra: listo');
+    if (!r) throw new Error('Gemini no respondió');
+    await Store.set('gemKey', key); await Store.set('gemModel', m);
+    $('gemInfo').textContent = m; toast('Gemini conectado');
+  } catch (e) { Gemini.key = ''; $('gemInfo').textContent = 'No funcionó'; toast(e.message || 'No funcionó', 4000); }
+});
+
+// ---------------- settings: microphone calibration, AI engine ----------------
+$('btnSet').addEventListener('click', () => { renderSettings(); openSheet('shSet'); });
+$('setOk').addEventListener('click', () => closeSheet('shSet'));
+function renderSettings() {
+  $('calInfo').textContent = Mic.inLat == null ? 'Sin calibrar' : `${Math.round(micLat() * 1000)} ms medidos`;
+  $('epInfo').textContent = Sep.ep ? (Sep.ep === 'webgpu' ? 'GPU' : 'CPU' + (Sep.pool.length ? ` × ${Sep.pool.length}` : '')) : 'Se elige solo';
+  Store.get('sepWant', 'auto').then((v) => segSet('segEp', v));
+  $('gemInfo').textContent = Gemini.key ? Gemini.model : 'Apagado';
+}
+$('segEp').addEventListener('click', async (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  await Store.set('sepWant', b.dataset.v); segSet('segEp', b.dataset.v);
+  if (!Pipe.busy) { for (const w of Sep.pool) w.kill(); Sep.pool = []; Sep.initP = null; Sep.ep = null; }
+  toast(b.dataset.v === 'auto' ? 'Usa la GPU si pasa la prueba' : 'Solo CPU');
+});
+$('btnCal').addEventListener('click', async () => {
+  const btn = $('btnCal'); btn.disabled = true; btn.textContent = 'Escuchando…';
+  try {
+    await Eng.init(); Eng.unlock();
+    const had = !!Mic.stream; if (!(await Mic.start())) return;
+    const c = Eng.ctx, det = [], prev = Mic.onHit; Mic.onHit = (t, p) => det.push({ t, p });
+    const t0 = c.currentTime + 0.6, clicks = [], g = c.createGain(); g.gain.value = 1; g.connect(c.destination);
+    for (let i = 0; i < 8; i++) { const s = c.createBufferSource(); s.buffer = Eng.clickHi; s.connect(g); s.start(t0 + i * 0.5); clicks.push(t0 + i * 0.5); }
+    await new Promise((r) => setTimeout(r, 5200));
+    Mic.onHit = prev; if (!had && !Coach.on) Mic.stop();
+    const ds = [], ps = [];
+    for (const k of clicks) { const m = det.find((x) => x.t - k > -0.005 && x.t - k < 0.35); if (m) { ds.push(m.t - k); ps.push(m.p); } }
+    if (ds.length < 5) { toast('No oí los clics. Sube el volumen, sin audífonos, y prueba otra vez.', 5000); return; }
+    Mic.inLat = Math.max(0, median(ds) - Eng.outLat()); Mic.clickPeak = median(ps);
+    await Store.set('micIn', Mic.inLat); await Store.set('micClick', Mic.clickPeak);
+    toast(`Listo: ${Math.round(median(ds) * 1000)} ms de ida y vuelta`, 3500);
+  } finally { btn.disabled = false; btn.textContent = 'Calibrar (5 s)'; renderSettings(); }
+});
+$('btnCoach').addEventListener('click', () => Coach.toggle());
 
 // ---------------- drawing ----------------
-function sizeCanvas(cv) { const r = cv.getBoundingClientRect(), d = Math.min(3, window.devicePixelRatio || 1); const w = Math.max(1, Math.round(r.width * d)), h = Math.max(1, Math.round(r.height * d)); if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; } return { w, h, d }; }
-const cssCache = {}; let cssProbe = null;
-function css(n) {
-  if (cssCache[n]) return cssCache[n];
-  if (!cssProbe) { cssProbe = document.createElement('i'); cssProbe.style.display = 'none'; document.body.appendChild(cssProbe); }
-  cssProbe.style.color = `var(${n})`; return (cssCache[n] = getComputedStyle(cssProbe).color);
-}
-let peakMax = 0;
-function drawOverview(pos) {
-  const cv = $('over'); if (!cv.offsetParent) return;
-  const { w, h, d } = sizeCanvas(cv), g = cv.getContext('2d');
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const LANE = [{ n: 'BOMBO', c: '#ff8a3d' }, { n: 'CAJA', c: '#ff3d5a' }, { n: 'PLATOS', c: '#ffc53d' }];
+function fitCanvas(cv) { const d = devicePixelRatio || 1, w = Math.round(cv.clientWidth * d), h = Math.round(cv.clientHeight * d); if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; return true; } return false; }
+function errColor(e) { const a = Math.abs(e); return a <= NAIL ? '#5ef08a' : a <= 0.05 ? '#ffc53d' : '#ff5a5a'; }
+function drawHighway(pos) {
+  const cv = $('hw'); fitCanvas(cv); const g = cv.getContext('2d'), d = devicePixelRatio || 1, w = cv.width, h = cv.height;
   g.clearRect(0, 0, w, h);
-  g.fillStyle = css('--bg2'); g.beginPath(); g.roundRect ? g.roundRect(0, 0, w, h, 14 * d) : g.rect(0, 0, w, h); g.fill();
-  if (!App.peaks || !Eng.duration) return;
-  const dur = Eng.duration, px = (tt) => (tt / dur) * w;
-  const L = App.dragLoop || Eng.loop;
-  if (L) { g.fillStyle = 'rgba(255,74,43,.2)'; g.fillRect(px(L[0]), 0, px(L[1]) - px(L[0]), h); g.fillStyle = '#ff4a2b'; g.fillRect(px(L[0]), 0, 2 * d, h); g.fillRect(px(L[1]) - 2 * d, 0, 2 * d, h); }
-  const step = 5 * d, cols = Math.floor(w / step), P = App.peaks; if (!peakMax) for (const v of P) peakMax = Math.max(peakMax, v);
-  const ts = App.secTimes || [];
-  for (let c = 0; c < cols; c++) {
-    const tt = (c + 0.5) / cols * dur, v = P[Math.min(P.length - 1, Math.floor(tt / dur * P.length))] / (peakMax || 1);
-    const sec = ts.find((s) => tt >= s.t0 && tt < s.t1), col = sec ? secColor(sec.label) : css('--ink3');
-    const n = Math.max(1, Math.round(v * (h / step - 2)));
-    g.fillStyle = col; g.globalAlpha = pos != null && tt <= pos ? 1 : 0.42;
-    for (let k = 0; k < n; k++) { const y = h / 2 + (k - (n - 1) / 2) * step; g.beginPath(); g.arc(c * step + step / 2, y, step * 0.34, 0, 6.283); g.fill(); }
+  if (!App.song) return;
+  const ahead = 2.6 * Math.max(0.6, Eng.rate), behind = 0.7 * Math.max(0.6, Eng.rate), nowX = w * 0.2, px = (w - nowX) / ahead;
+  const X = (t) => nowX + (t - pos) * px, top = 10 * d, laneH = (h - top - 8 * d) / 3, laneY = (k) => top + (2 - k) * laneH + laneH / 2;
+  // lanes
+  for (let k = 0; k < 3; k++) { g.fillStyle = k % 2 ? 'rgb(255 255 255/.025)' : 'rgb(255 255 255/.045)'; g.fillRect(0, top + (2 - k) * laneH, w, laneH); }
+  // beats and bars
+  const m = App.song.map, b = m.beats, bpb = m.beatsPerBar;
+  let i0 = Math.max(0, Eng.beatIndex(pos - behind)); for (let i = i0; i < b.length && b[i] < pos + ahead; i++) {
+    const x = X(b[i]), bar = ((i - m.downbeat) % bpb + bpb) % bpb === 0;
+    g.fillStyle = bar ? 'rgb(255 255 255/.22)' : 'rgb(255 255 255/.07)'; g.fillRect(x - (bar ? d : d / 2), top, bar ? 2 * d : d, h - top - 8 * d);
+  }
+  // section starts
+  g.font = `700 ${11 * d}px Inter`; g.textBaseline = 'top';
+  App.secTimes.forEach((st, k) => { const x = X(st); if (x > -40 * d && x < w) { g.fillStyle = secColor(m.sections[k].label); g.fillRect(x - d, 0, 2 * d, h); g.fillText(secName(m.sections[k].label).toUpperCase(), x + 5 * d, 2 * d); } });
+  // the original drummer's hits
+  const t = App.hitT, kk = App.hitK, res = Coach.res;
+  let j = Coach.lb(pos - behind);
+  const r = Math.min(laneH * 0.32, 9 * d);
+  for (; j < t.length && t[j] < pos + ahead; j++) {
+    const x = X(t[j]), y = laneY(kk[j]), e = res ? res[j] : NaN, past = t[j] < pos;
+    g.globalAlpha = past && isNaN(e) ? 0.35 : 1;
+    if (!isNaN(e) && e !== Infinity) { g.fillStyle = errColor(e); }
+    else if (e === Infinity) { g.fillStyle = 'rgb(255 90 90/.35)'; }
+    else g.fillStyle = LANE[kk[j]].c;
+    g.beginPath(); g.roundRect ? g.roundRect(x - r * 0.55, y - r, r * 1.1, r * 2, r * 0.5) : g.rect(x - r * 0.55, y - r, r * 1.1, r * 2); g.fill();
   }
   g.globalAlpha = 1;
-  if (pos != null) { g.fillStyle = css('--ink'); g.fillRect(px(pos) - d, 0, 2 * d, h); }
-}
-// tap to jump, drag to set a loop
-(() => {
-  const cv = $('over'); let x0 = null, t0 = 0;
-  const tAt = (e) => { const r = cv.getBoundingClientRect(); return clamp((e.clientX - r.left) / r.width, 0, 1) * Eng.duration; };
-  cv.addEventListener('pointerdown', (e) => { if (!Eng.duration || !App.secTimes) return; x0 = e.clientX; t0 = tAt(e); try { cv.setPointerCapture(e.pointerId); } catch (er) {} });
-  cv.addEventListener('pointermove', (e) => { if (x0 == null || Math.abs(e.clientX - x0) < 12) return; const a = Math.min(t0, tAt(e)), b = Math.max(t0, tAt(e)); App.dragLoop = snapLoop(a, b); App.overDirty = true; });
-  const up = (e) => {
-    if (x0 == null) return; const moved = Math.abs(e.clientX - x0) >= 12; x0 = null;
-    if (moved && App.dragLoop) { App.customLoop = App.dragLoop; App.dragLoop = null; App.selSec = null; $('btnLoop').setAttribute('aria-pressed', 'true'); Eng.setLoop(App.customLoop); Eng.seek(App.customLoop[0]); renderChips(); toast(t('loopPick')); }
-    else { App.dragLoop = null; Eng.seek(snapBeat(tAt(e))); }
-    if (!Eng.playing) showPosition(Eng.segSong);
-    App.overDirty = true;
-  };
-  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', () => { x0 = null; App.dragLoop = null; App.overDirty = true; });
-})();
-function snapBeat(tt) { const g = Eng.grid; if (!g) return tt; const i = clamp(Eng.beatIndex(tt), 0, g.beats.length - 1); return g.beats[i]; }
-function snapLoop(a, b) {
-  const g = Eng.grid, bpb = g.beatsPerBar, db = g.downbeat, B = g.beats;
-  const bars = []; for (let i = db; i < B.length; i += bpb) bars.push(B[i]);
-  let ia = 0, ib = bars.length - 1; for (let i = 0; i < bars.length; i++) { if (bars[i] <= a) ia = i; }
-  for (let i = bars.length - 1; i >= 0; i--) { if (bars[i] >= b) ib = i; }
-  if (ib <= ia) ib = Math.min(bars.length - 1, ia + 1);
-  return [bars[ia], bars[ib]];
-}
-
-// live view: dots around the playhead, beat lines light up
-function drawLive(pos) {
-  const cv = $('live'); if (!cv.offsetParent) return;
-  const { w, h, d } = sizeCanvas(cv), g = cv.getContext('2d');
-  g.clearRect(0, 0, w, h);
-  if (!App.peaks || !Eng.grid) return;
-  const bd = 60 / (App.bpm || 120), span = bd * Eng.grid.beatsPerBar * 2, dur = Eng.duration, t0 = clamp(pos - span * 0.35, 0, Math.max(0, dur - span));
-  const P = App.peaks; if (!peakMax) for (const v of P) peakMax = Math.max(peakMax, v);
-  const step = 6 * d, cols = Math.floor(w / step);
-  const ink = css('--ink'), dim = css('--ink3');
-  for (let c = 0; c < cols; c++) {
-    const tt = t0 + (c + 0.5) / cols * span; if (tt < 0 || tt > dur) continue;
-    const v = P[Math.min(P.length - 1, Math.floor(tt / dur * P.length))] / (peakMax || 1);
-    const n = Math.max(1, Math.round(v * (h / step - 1)));
-    const past = tt <= pos;
-    g.fillStyle = past ? ink : dim; g.globalAlpha = past ? 0.9 : 0.35;
-    for (let k = 0; k < n; k++) { const y = h / 2 + (k - (n - 1) / 2) * step; g.beginPath(); g.arc(c * step + step / 2, y, step * (past ? 0.36 : 0.3), 0, 6.283); g.fill(); }
+  // your hits: a dot where you hit, on the lane of the hit it matched
+  for (const me of Coach.mine) {
+    const x = X(me.s); if (x < -10 || x > w) continue;
+    if (me.err != null) { const y = laneY(kk[me.j]); g.strokeStyle = '#fff'; g.lineWidth = 2 * d; g.beginPath(); g.arc(x, y, r * 0.55, 0, 7); g.stroke(); g.fillStyle = errColor(me.err); g.beginPath(); g.arc(x, y, r * 0.42, 0, 7); g.fill(); }
+    else { g.fillStyle = 'rgb(255 255 255/.45)'; g.fillRect(x - d, h - 14 * d, 2 * d, 10 * d); }
   }
-  g.globalAlpha = 1;
-  const B = Eng.grid.beats, bpb = Eng.grid.beatsPerBar, db = Eng.grid.downbeat;
-  for (let i = Math.max(0, Eng.beatIndex(t0)); i < B.length && B[i] <= t0 + span; i++) {
-    const x = (B[i] - t0) / span * w, isDown = ((i - db) % bpb + bpb) % bpb === 0, age = Eng.playing ? pos - B[i] : -1;
-    const lit = age >= 0 && age < 0.25;
-    g.fillStyle = lit ? '#ff4a2b' : (isDown ? ink : dim);
-    g.globalAlpha = lit ? 1 : (isDown ? 0.7 : 0.35);
-    const bw = (lit ? 4 : isDown ? 2 : 1.2) * d;
-    g.fillRect(x - bw / 2, isDown ? 0 : h * 0.2, bw, isDown ? h : h * 0.6);
-    if (lit) { g.globalAlpha = 0.35 * (1 - age / 0.25); g.beginPath(); g.arc(x, h / 2, 26 * d * (0.5 + age * 2), 0, 6.283); g.fill(); }
+  // now line
+  g.fillStyle = '#34e1c8'; g.fillRect(nowX - 1.5 * d, 0, 3 * d, h);
+  // lane names over a fade, so passing hits never cover them
+  const fd = g.createLinearGradient(0, 0, 58 * d, 0); fd.addColorStop(0, 'rgb(17 17 23/.95)'); fd.addColorStop(0.75, 'rgb(17 17 23/.7)'); fd.addColorStop(1, 'rgb(17 17 23/0)');
+  g.fillStyle = fd; g.fillRect(0, top, 58 * d, h - top);
+  g.font = `700 ${9.5 * d}px Inter`; g.textBaseline = 'middle'; g.fillStyle = 'rgb(255 255 255/.4)';
+  for (let k = 0; k < 3; k++) g.fillText(LANE[k].n, 6 * d, laneY(k));
+  // the last hit, in words
+  const f = Coach.flash;
+  if (f && performance.now() - f.at < 700 && Coach.listening()) {
+    const ms = Math.round(f.err * 1000); g.font = `800 ${20 * d}px Archivo, Inter`; g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+    g.fillStyle = errColor(f.err); g.fillText(Math.abs(ms) <= 5 ? 'Clavado' : ms < 0 ? `${-ms} ms antes` : `${ms} ms tarde`, nowX + (w - nowX) * 0.42, h - 12 * d); g.textAlign = 'left';
   }
-  g.globalAlpha = 1;
-  const px = (pos - t0) / span * w; g.fillStyle = '#ff4a2b'; g.fillRect(px - 1.5 * d, 0, 3 * d, h);
 }
-
-function buildDots(n) { $('dots').innerHTML = '<i></i>'.repeat(n); }
-function showPosition(pos) {
-  // stage text for a position while stopped
-  if (!Eng.grid || !App.secTimes || Eng.playing) return;
-  const bpb = Eng.grid.beatsPerBar, i = Math.max(0, Eng.beatIndex(pos)), rel = i - Eng.grid.downbeat, bar = Math.floor(rel / bpb), inBar = ((rel % bpb) + bpb) % bpb;
-  $('barBeat').textContent = `${Math.max(1, bar + 1)}·${inBar + 1}`;
-  const s = currentSection(pos);
-  $('secName').textContent = s ? tl(s.label) : t('ready');
-  $('nextLine').textContent = t('pressPlay');
-  for (const el of $('dots').children) el.classList.remove('on', 'd');
-  const si = (App.secTimes || []).indexOf(s);
-  [...$('chips').children].forEach((c, k) => c.classList.toggle('cur', k === si));
-  App.overDirty = true;
+let overImg = null;
+function drawOver(pos) {
+  const cv = $('over'), resized = fitCanvas(cv), w = cv.width, h = cv.height, d = devicePixelRatio || 1, s = App.song;
+  if (!s) return;
+  if (resized || App.overDirty || !overImg) {
+    App.overDirty = false;
+    overImg = document.createElement('canvas'); overImg.width = w; overImg.height = h;
+    const g = overImg.getContext('2d'), pb = s.peaks.band, pd = s.peaks.drums, n = pb.length, mid = h * 0.45;
+    let mx = 1e-6; for (let i = 0; i < n; i++) mx = Math.max(mx, pb[i], pd[i]);
+    g.fillStyle = '#18181f'; g.beginPath(); g.roundRect ? g.roundRect(0, 0, w, h, 16 * d) : g.rect(0, 0, w, h); g.fill();
+    for (let i = 0; i < n; i++) { const x = i / n * w, bw = Math.max(1, w / n); const a = pb[i] / mx * mid * 0.95, b = pd[i] / mx * (h - mid - 8 * d) * 0.95; g.fillStyle = 'rgb(139 139 255/.75)'; g.fillRect(x, mid - a, bw, a); g.fillStyle = 'rgb(255 61 90/.8)'; g.fillRect(x, mid + 1, bw, b); }
+    const dur = s.dur;
+    App.secTimes.forEach((st, k) => { const x0 = Math.max(0, st) / dur * w, x1 = secEnd(k) / dur * w; g.fillStyle = secColor(s.map.sections[k].label); g.fillRect(x0 + d, h - 5 * d, x1 - x0 - 2 * d, 4 * d); });
+  }
+  const g = cv.getContext('2d'); g.clearRect(0, 0, w, h); g.drawImage(overImg, 0, 0);
+  if (Eng.loop) { g.fillStyle = 'rgb(52 225 200/.16)'; g.fillRect(Eng.loop[0] / s.dur * w, 0, (Eng.loop[1] - Eng.loop[0]) / s.dur * w, h); }
+  const x = pos / s.dur * w; g.fillStyle = '#fff'; g.fillRect(x - d, 0, 2 * d, h);
 }
+(() => { const cv = $('over'); let id = null; const seek = (e) => { if (!App.ready) return; const r = cv.getBoundingClientRect(), to = clamp((e.clientX - r.left) / r.width, 0, 1) * App.song.dur;
+    // a tap outside the repeated part ends the repeat
+    if (Eng.loop && (to < Eng.loop[0] - 0.5 || to > Eng.loop[1])) { Eng.setLoop(null); App.selSec = null; $('btnLoop').setAttribute('aria-pressed', 'false'); renderChips(); }
+    Eng.seek(to); Coach.jumped(); };
+  cv.addEventListener('pointerdown', (e) => { id = e.pointerId; cv.setPointerCapture(id); seek(e); });
+  cv.addEventListener('pointermove', (e) => { if (e.pointerId === id && !Eng.playing) seek(e); });
+  cv.addEventListener('pointerup', (e) => { if (e.pointerId === id) { id = null; if (Eng.playing) seek(e); } }); })();
+let lastSecShown = -2;
 function frame() {
   requestAnimationFrame(frame);
-  if (!Eng.ctx || App.view !== 'vPlay') return;
-  const now = Eng.ctx.currentTime - Eng.outLat();
-  const pos = Eng.playing ? Eng.songNow(Math.max(now, Eng.segCtx)) : Eng.segSong;
-  let fired = null;
-  while (Eng.beatQueue.length && Eng.beatQueue[0].when <= now) fired = Eng.beatQueue.shift();
-  const bpb = Eng.grid ? Eng.grid.beatsPerBar : 4;
-  if ($('dots').children.length !== bpb) buildDots(bpb);
-  if (fired) {
-    const f = $('flash'); f.classList.remove('hit', 'down'); void f.offsetWidth; f.classList.add(fired.info.beatInBar === 0 ? 'down' : 'hit'); requestAnimationFrame(() => f.classList.remove('hit', 'down'));
-    [...$('dots').children].forEach((el, i) => { el.classList.toggle('on', i === fired.info.beatInBar); el.classList.toggle('d', fired.info.beatInBar === 0); });
-    if (fired.info.count) { $('barBeat').textContent = `${fired.info.beatInBar + 1}`; $('secName').textContent = t('countIn'); const s = currentSection(Eng.segSong); $('nextLine').innerHTML = t('afterCount', { s: esc(tl((s || {}).label || 'Song')) }); }
+  if (App.view !== 'vPlay' || !App.ready) return;
+  const pos = posNow(), m = App.song.map;
+  Coach.frame(pos);
+  const counting = Eng.playing && Eng.ctx.currentTime < Eng.countEnd;
+  const k = secAt(pos);
+  if (counting) { $('secName').textContent = 'Cuenta'; const bd = (Eng.countEnd - Eng.ctx.currentTime); $('barBeat').textContent = Math.max(1, Math.ceil(bd / (60 / m.bpm / Eng.rate))); lastSecShown = -2; }
+  else {
+    if (k !== lastSecShown) { $('secName').textContent = secName(m.sections[k].label); $('secName').style.color = secColor(m.sections[k].label); lastSecShown = k; document.querySelectorAll('.chip').forEach((c, i) => c.classList.toggle('cur', i === k)); }
+    const bi = Eng.beatIndex(pos), rel = bi - m.downbeat;
+    $('barBeat').textContent = bi < 0 ? '0·0' : `${Math.floor(rel / m.beatsPerBar) + 1}·${((rel % m.beatsPerBar) + m.beatsPerBar) % m.beatsPerBar + 1}`;
   }
-  if (Eng.playing && Eng.grid && now >= Eng.countEnd) {
-    const i = Eng.beatIndex(pos), db = Eng.grid.downbeat;
-    if (i >= 0) {
-      const rel = i - db, bar = Math.floor(rel / bpb), inBar = ((rel % bpb) + bpb) % bpb;
-      $('barBeat').textContent = `${Math.max(1, bar + 1)}·${inBar + 1}`;
-      const s = currentSection(pos), si = (App.secTimes || []).indexOf(s);
-      $('secName').textContent = s ? tl(s.label) : tl('Song');
-      const nx = App.secTimes && App.secTimes[si + 1];
-      if (Eng.loop && pos >= Eng.loop[0] - 0.05 && pos < Eng.loop[1]) { const end = Eng.beatIndex(Eng.loop[1] - 0.01), left = Math.max(1, Math.ceil((end - i + 1) / bpb)); $('nextLine').innerHTML = t('loopAgain', { n: left, bars: barsWord(left) }); }
-      else if (nx) { const barsLeft = Math.max(1, nx.bar - bar); $('nextLine').innerHTML = t('nextIn', { s: esc(tl(nx.label)), n: barsLeft, bars: barsWord(barsLeft) }); }
-      else $('nextLine').textContent = t('lastPart');
-      [...$('chips').children].forEach((c, k) => c.classList.toggle('cur', k === si));
-    }
-  }
-  drawLive(pos);
-  if (Eng.playing || App.overDirty) { drawOverview(pos); App.overDirty = false; }
-}
-function currentSection(tt) { const ts = App.secTimes || []; return ts.find((s) => tt >= s.t0 && tt < s.t1) || (ts.length && tt < ts[0].t0 ? ts[0] : ts.length && tt >= ts[ts.length - 1].t1 ? ts[ts.length - 1] : null); }
-
-// ---------------- fix-the-map sheet ----------------
-function openSheet() { renderSecRows(); $('sheet').classList.add('on'); }
-function closeSheet() { $('sheet').classList.remove('on'); }
-$('btnEdit').addEventListener('click', openSheet);
-$('fxDone').addEventListener('click', closeSheet);
-$('sheet').addEventListener('click', (e) => { if (e.target === $('sheet')) closeSheet(); });
-function mapEdit(fn) { const m = App.song.map; if (fn(m) === false) return; saveMap(); renderSecRows(); }
-function rebar(m, newBeats, newDown) {
-  // sections keep their time positions when the beat grid changes
-  const bpb = m.beatsPerBar, oldT = m.sections.map((s) => m.beats[m.downbeat + s.bar * bpb] ?? 0);
-  m.beats = newBeats; m.downbeat = newDown;
-  const bars = []; for (let i = newDown; i < newBeats.length; i += bpb) bars.push(newBeats[i]);
-  const total = bars.length;
-  const starts = oldT.map((tt) => { let k = 0; for (let i = 0; i < bars.length; i++) if (Math.abs(bars[i] - tt) < Math.abs(bars[k] - tt)) k = i; return k; });
-  starts[0] = 0;
-  const out = [];
-  for (let i = 0; i < starts.length; i++) { const a = starts[i], b = i + 1 < starts.length ? starts[i + 1] : total; if (b > a) out.push({ label: m.sections[i].label, bar: a, bars: b - a }); }
-  m.sections = out.length ? out : [{ label: 'Song', bar: 0, bars: total }];
-  const iv = []; for (let i = 1; i < newBeats.length; i++) iv.push(newBeats[i] - newBeats[i - 1]); iv.sort((a, b) => a - b); m.bpm = 60 / iv[iv.length >> 1];
-}
-$('fxHalf').addEventListener('click', () => mapEdit((m) => { const nb = m.beats.filter((_, i) => (i - m.downbeat) % 2 === 0); rebar(m, nb, Math.floor(m.downbeat / 2) % m.beatsPerBar); }));
-$('fxDouble').addEventListener('click', () => mapEdit((m) => { const nb = []; for (let i = 0; i < m.beats.length; i++) { nb.push(m.beats[i]); if (i + 1 < m.beats.length) nb.push((m.beats[i] + m.beats[i + 1]) / 2); } rebar(m, nb, m.downbeat * 2); }));
-$('fxShiftL').addEventListener('click', () => mapEdit((m) => { m.downbeat = (m.downbeat + m.beatsPerBar - 1) % m.beatsPerBar; }));
-$('fxShiftR').addEventListener('click', () => mapEdit((m) => { m.downbeat = (m.downbeat + 1) % m.beatsPerBar; }));
-$('fxEarly').addEventListener('click', () => mapEdit((m) => { m.nudge = Math.round(((m.nudge || 0) - 0.01) * 1000) / 1000; }));
-$('fxLate').addEventListener('click', () => mapEdit((m) => { m.nudge = Math.round(((m.nudge || 0) + 0.01) * 1000) / 1000; }));
-$('fxMeter').addEventListener('click', () => mapEdit((m) => { const opts = [4, 3, 6, 2]; const nx = opts[(opts.indexOf(m.beatsPerBar) + 1) % opts.length]; const tt = m.sections.map((s) => m.beats[m.downbeat + s.bar * m.beatsPerBar] ?? 0); m.beatsPerBar = nx; m.downbeat = m.downbeat % nx; const bars = []; for (let i = m.downbeat; i < m.beats.length; i += nx) bars.push(m.beats[i]); const st = tt.map((x) => { let k = 0; for (let i = 0; i < bars.length; i++) if (Math.abs(bars[i] - x) < Math.abs(bars[k] - x)) k = i; return k; }); st[0] = 0; m.sections = m.sections.map((s, i) => ({ label: s.label, bar: st[i], bars: (i + 1 < st.length ? st[i + 1] : bars.length) - st[i] })).filter((s) => s.bars > 0); }));
-$('fxRedetect').addEventListener('click', async () => {
-  if (!App.buf) return; toast(t('listeningAgain'));
-  const jam = App.song.jam ? JAM.find((j) => j.id === App.song.jam) : null;
-  App.song.map = await analyzeBuffer(App.buf, jam ? { bpm: jam.bpm, beatsPerBar: jam.beatsPerBar, sections: jam.sections } : App.song.demo ? { bpm: 89 } : {});
-  await saveMap(); renderSecRows(); toast(t('doneT'));
-});
-// tap along: 8 taps while playing move the click onto your feel
-$('fxTap').addEventListener('click', () => {
-  if (!Eng.playing) { toast(t('tapFirst')); return; }
-  App.tapAlong = []; closeSheet(); toast(t('tap8'), 3000);
-});
-document.addEventListener('pointerdown', (e) => {
-  if (!App.tapAlong || !Eng.playing || e.target.closest('button,input,select,.sheet,#over')) return;
-  if (Eng.ctx.currentTime < Eng.countEnd) return;
-  App.tapAlong.push(Eng.songNow(eventCtxTime(e) - Eng.outLat()));
-  if (App.tapAlong.length < 8) { toast(t('ofEight', { n: App.tapAlong.length }), 700); return; }
-  const taps = App.tapAlong; App.tapAlong = null;
-  fromTaps(taps);
-}, true);
-// 8 taps on the beat fix the click: a wrong tempo is found again around the tapped one, a small offset is moved
-async function fromTaps(taps) {
-  const iv = []; for (let i = 1; i < taps.length; i++) { const d = taps[i] - taps[i - 1]; if (d > 0.2 && d < 2) iv.push(d); }
-  if (iv.length < 5) { toast(t('tapFar')); return; }
-  const tapBpm = 60 / median(iv), m = App.song.map;
-  if (Math.abs(tapBpm / m.bpm - 1) > 0.06) {
-    toast(t('listeningAgain'), 4000);
-    const pos = Eng.songNow(Eng.ctx.currentTime + 0.2);
-    const nm = await analyzeBuffer(App.buf, { bpm: tapBpm, beatsPerBar: m.beatsPerBar });
-    nm.confirmed = true; App.song.map = nm;
-    await saveMap();
-    if (Eng.playing) Eng.restartAt(pos);
-  }
-  const g = gridFromMap(App.song.map), B = g.beats;
-  const off = taps.map((x) => { const i = clamp(Eng.beatIndex(x), 0, B.length - 2); return (x - B[i]) < (B[i + 1] - x) ? x - B[i] : x - B[i + 1]; }).sort((a, b) => a - b);
-  const med = off[off.length >> 1];
-  mapEdit((mm) => { mm.confirmed = true; if (Math.abs(med) <= 0.15) mm.nudge = (mm.nudge || 0) + med; });
-  updateCheck();
-  toast(t('tapSet', { bpm: Math.round(App.song.map.bpm) }), 3000);
-}
-function updateCheck() { const m = App.song && App.song.map; $('check').hidden = !(m && App.secTimes && !m.confirmed && !App.song.demo); }
-$('ckYes').addEventListener('click', () => { if (App.song && App.song.map) { App.song.map.confirmed = true; Store.putSong(App.song); } updateCheck(); });
-$('ckTap').addEventListener('click', async () => {
-  if (!Eng.playing) await togglePlay();
-  App.tapAlong = []; toast(t('tap8'), 3500);
-});
-function renderSecRows() {
-  const m = App.song && App.song.map; if (!m) return;
-  $('secRows').innerHTML = m.sections.map((s, i) => `<div class="secrow"><select data-i="${i}" aria-label="${i + 1}">${LABELS.concat(LABELS.includes(s.label) ? [] : [s.label]).map((l) => `<option value="${esc(l)}"${l === s.label ? ' selected' : ''}>${esc(tl(l))}</option>`).join('')}</select><div class="n">${s.bars}</div><button class="ghost" data-merge="${i}" ${i === m.sections.length - 1 ? 'disabled' : ''} aria-label="${esc(t('joinNext'))}">+</button></div>`).join('');
-  mapInfo();
-}
-$('secRows').addEventListener('change', (e) => { const s = e.target.closest('select'); if (s) mapEdit((m) => { m.sections[+s.dataset.i].label = s.value; }); });
-$('secRows').addEventListener('click', (e) => { const b = e.target.closest('[data-merge]'); if (b) mapEdit((m) => { const i = +b.dataset.merge; m.sections[i].bars += m.sections[i + 1].bars; m.sections.splice(i + 1, 1); }); });
-$('fxSplit').addEventListener('click', () => {
-  const tt = Eng.playing ? Eng.songNow(Eng.ctx.currentTime) : Eng.segSong;
-  mapEdit((m) => {
-    const bpb = m.beatsPerBar, i = Eng.beatIndex(tt), bar = Math.round((i - m.downbeat) / bpb);
-    const k = m.sections.findIndex((s) => bar > s.bar && bar < s.bar + s.bars);
-    if (k < 0) { toast(t('splitInside')); return false; }
-    const s = m.sections[k], first = bar - s.bar;
-    m.sections.splice(k, 1, { label: s.label, bar: s.bar, bars: first }, { label: 'Part', bar, bars: s.bars - first });
-  });
-});
-
-// ---------------- trainer ----------------
-const LEVELS = [
-  { mask: () => true },
-  { mask: (bar, b) => b % 2 === 1 },
-  { mask: (bar, b) => b === 0 },
-  { mask: (bar) => gapOn(bar, 2, 2, 1, 8) },
-  { mask: (bar) => bar < 0 || bar % 8 === 0 },
-];
-function gapOn(bar, on, off, grow, max) { if (bar < 0) return true; let b = bar, o = off; while (true) { if (b < on) return true; b -= on; if (b < o) return false; b -= o; o = Math.min(max, o + grow); } }
-const T = { level: 0, bars: 32, withSong: false, input: 'tap', hits: [], byBeat: new Map(), running: false, cal: 0, mode: null, bpm: 100 };
-function renderLevels() {
-  $('levels').innerHTML = LEVELS.map((l, i) => `<button data-l="${i}" aria-pressed="${i === T.level}"><span class="num">${i + 1}</span>${esc(t('lv' + i + 's'))}</button>`).join('');
-  $('lvName').textContent = t('lv' + T.level); $('lvHint').textContent = t('lv' + T.level + 'h');
-}
-$('levels').addEventListener('click', (e) => { const b = e.target.closest('[data-l]'); if (!b || T.running) return; T.level = +b.dataset.l; Store.set('level', T.level); renderLevels(); drawHistory(); });
-bindRange('rBpm', (v) => { $('vBpm').textContent = v + ' BPM'; Store.set('tbpm', v); });
-$('bMinus').addEventListener('click', () => setRange('rBpm', clamp(+$('rBpm').value - 1, 50, 220)));
-$('bPlus').addEventListener('click', () => setRange('rBpm', clamp(+$('rBpm').value + 1, 50, 220)));
-const setLen = bindSeg('segLen', 32, (v) => { T.bars = +v; Store.set('tlen', +v); });
-const setWith = bindSeg('segWith', 0, (v) => { T.withSong = v === '1'; updateWith(); });
-function updateWith() {
-  const song = T.withSong && App.song && App.secTimes;
-  $('vWith').textContent = T.withSong ? (App.song ? App.song.title : t('openFirst')) : t('clickOnly');
-  $('rBpm').disabled = $('bMinus').disabled = $('bPlus').disabled = !!song;
-  if (song) $('vBpm').textContent = Math.round(App.bpm * Eng.rate) + ' BPM'; else $('vBpm').textContent = $('rBpm').value + ' BPM';
-}
-const setIn = bindSeg('segIn', 'tap', async (v) => {
-  if (T.running) { setIn(T.input); return; }
-  T.input = v;
-  if (v === 'mic') { const ok = await Mic.start(); if (!ok) { T.input = 'tap'; setIn('tap'); } }
-  else Mic.stop();
-  padIdle();
-});
-function padIdle() { $('padMsg').textContent = t(T.input === 'mic' ? 'padMic' : 'padTap'); $('meter').hidden = T.input !== 'mic'; $('btnCal').textContent = t('calibrate'); }
-
-function synthGrid(bpm, bars, bpb) { const bd = 60 / bpm, beats = []; for (let i = 0; i < (bars + 2) * bpb + 1; i++) beats.push(i * bd); return { beats, beatsPerBar: bpb, downbeat: 0 }; }
-
-function eventCtxTime(e) {
-  const c = Eng.ctx;
-  const pn = performance.now();
-  // some WebKit builds report performanceTime on another clock; only trust it when it is close to now
-  if (c.getOutputTimestamp) { const o = c.getOutputTimestamp(); if (o && o.performanceTime && Math.abs(pn - o.performanceTime) < 300) return o.contextTime + (e.timeStamp - o.performanceTime) / 1000 + Eng.outLat(); }
-  const ts = e.timeStamp > 0 && Math.abs(pn - e.timeStamp) < 2000 ? e.timeStamp : pn;
-  return c.currentTime - (pn - ts) / 1000;
+  if (k + 1 < m.sections.length) { const bpb = m.beatsPerBar, bi = Math.max(0, Eng.beatIndex(pos)), nb = m.downbeat + m.sections[k + 1].bar * bpb, bars = Math.max(0, Math.ceil((nb - bi) / bpb)); $('nextLine').innerHTML = `Sigue <b>${esc(secName(m.sections[k + 1].label))}</b> en ${bars} ${bars === 1 ? 'compás' : 'compases'}`; }
+  else $('nextLine').textContent = 'Última parte';
+  drawHighway(pos); drawOver(pos); Coach.show();
+  const mt = Eng.meters(); if (mt) { const set = (f, v) => { const el = document.querySelector(`.fader[data-f="${f}"] .vu`); if (el) el.style.height = Math.min(100, v * 140).toFixed(0) + '%'; }; set('band', mt.music); set('drums', mt.drums); set('click', mt.clickBus); }
+  if (Coach.on) $('meterI').style.height = Math.min(100, Mic.level * 400).toFixed(0) + '%';
 }
 
-// mode: 'take' | 'cal' (taps with the click) | 'micCal' (the phone hears its own click)
-async function startTake(mode) {
-  await Eng.init(); Eng.unlock();
-  if (T.running) { finishTake(true); return; }
-  if (Eng.playing) { Eng.stop(); setPlayIcon(); }
-  if (T.input === 'mic') {
-    if (!(await Mic.start())) { T.input = 'tap'; setIn('tap'); padIdle(); return; }
-    if (mode === 'cal') mode = 'micCal';
-    if (mode === 'take' && Mic.lat == null) { T.afterCal = true; toast(t('micNeedCal'), 3000); mode = 'micCal'; }
-  }
-  const useSong = T.withSong && App.song && App.song.map && App.buf && mode === 'take';
-  T.mode = mode; T.hits = []; T.byBeat = new Map(); T.beatLog = []; T.clickLog = []; T.micDet = []; T.running = true; T.ending = false;
-  Eng.stop();
-  T.keepRate = Eng.rate; T.keepCount = Eng.countIn; T.keepVoice = Eng.voiceOn;
-  Eng.countIn = 1; Eng.onBeatAt = trainBeat;
-  Eng.clickMask = mode === 'take' ? LEVELS[T.level].mask : () => true;
-  if (mode === 'micCal') Eng.voiceOn = false;
-  if (useSong) {
-    Eng.grid = gridFromMap(App.song.map); Eng.sections = App.song.map.sections;
-    const startAt = Eng.segSong || 0, bi = Math.max(Eng.beatIndex(startAt), Eng.grid.downbeat);
-    const bpb = Eng.grid.beatsPerBar, barIdx = Math.floor((bi - Eng.grid.downbeat) / bpb);
-    Eng.takeStartBar = barIdx; T.endBar = T.bars; T.bpm = Math.round(App.bpm * Eng.rate);
-    applyGains();
-    Eng.play(Eng.grid.beats[Eng.grid.downbeat + barIdx * bpb]);
-  } else {
-    const bpm = mode === 'take' ? +$('rBpm').value : mode === 'micCal' ? 120 : 100, bars = mode === 'take' ? T.bars : mode === 'micCal' ? 3 : 6;
-    T.keepBuf = Eng.buf; T.keepDur = Eng.duration; T.keepSeg = Eng.segSong; T.keepLoop = Eng.loop;
-    Eng.buf = null; Eng.rate = 1; Eng.loop = null;
-    Eng.grid = synthGrid(bpm, bars, 4); Eng.sections = null; Eng.takeStartBar = 0; T.endBar = bars; T.bpm = bpm;
-    Eng.duration = Eng.grid.beats[Eng.grid.beats.length - 1] + 0.5;
-    Eng.play(0);
-  }
-  $('padMsg').textContent = t(mode === 'micCal' ? 'padMicCal' : mode === 'cal' ? 'padCal' : T.input === 'mic' ? 'padMic' : 'padTapGo');
-  $('btnTake').textContent = t('stopTake'); $('result').hidden = true; $('pad').classList.add('live');
-  $('btnCal').disabled = true;
-  $('pad').focus({ preventScroll: true });
-}
-function trainBeat(when, info) {
-  if (info.click) T.clickLog.push(when);
-  if (info.count) return;
-  const bar = info.bar - Eng.takeStartBar;
-  if (bar >= T.endBar) { if (!T.ending) { T.ending = true; const delay = Math.max(0, (when - Eng.ctx.currentTime) * 1000 + 250); setTimeout(() => { if (T.running && T.ending) finishTake(false); }, delay); } return; }
-  T.beatLog.push({ when, bar, inBar: info.beatInBar, click: info.click, idx: T.beatLog.length });
-}
-// a hit at audio clock time tc, matched to the nearest beat; one hit per beat, the closest one wins
-function scoreHit(tc, win) {
-  let best = null;
-  for (const b of T.beatLog) { const d = tc - b.when; if (!best || Math.abs(d) < Math.abs(best.d)) best = { d, b }; }
-  if (!best) return;
-  const bl = T.beatLog, bd = bl.length > 1 ? bl[1].when - bl[0].when : 60 / T.bpm;
-  if (Math.abs(best.d) > win * bd) return;
-  const silent = !T.beatLog.some((x) => x.bar === best.b.bar && x.click);
-  const h = { t: tc, err: best.d, bar: best.b.bar, inBar: best.b.inBar, when: best.b.when, silent, beat: best.b.idx };
-  const prev = T.byBeat.get(h.beat);
-  if (prev && Math.abs(prev.err) <= Math.abs(h.err)) return;
-  T.byBeat.set(h.beat, h);
-  if (prev) T.hits.splice(T.hits.indexOf(prev), 1);
-  T.hits.push(h);
-}
-function registerTap(e) {
-  if (!T.running || T.input === 'mic' || T.mode === 'micCal') return;
-  e.preventDefault();
-  scoreHit(eventCtxTime(e) - Eng.outLat() - (T.mode === 'cal' ? 0 : T.cal), 0.45);
-}
-Mic.onHit = (tDet, peak) => {
-  if (!T.running) return;
-  if (T.mode === 'micCal') { T.micDet.push({ t: tDet, peak }); return; }
-  const tc = tDet - Mic.lat;
-  // the phone also hears its own click: a quiet onset right where the click lands is the click, not a hit
-  if (Mic.clickPeak && peak < Mic.clickPeak * 3) { for (const c of T.clickLog) if (Math.abs(tc - c) < 0.025) return; }
-  scoreHit(tc, 0.22);
-};
-$('pad').addEventListener('pointerdown', registerTap);
-document.addEventListener('keydown', (e) => { if (App.view === 'vTrain' && T.running && !e.repeat && !e.metaKey && !e.ctrlKey) registerTap(e); });
-$('btnTake').addEventListener('click', () => startTake('take'));
-$('btnCal').addEventListener('click', () => { if (!T.running) startTake('cal'); });
-
-function stats(xs) { const n = xs.length; if (!n) return { mean: 0, sd: 0, rms: 0 }; const m = xs.reduce((a, b) => a + b, 0) / n; const sd = Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / n); const rms = Math.sqrt(xs.reduce((a, b) => a + b * b, 0) / n); return { mean: m, sd, rms }; }
-const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[s.length >> 1] : 0; };
-async function finishTake(aborted) {
-  const mode = T.mode;
-  T.running = false; T.ending = false; Eng.stop(); Eng.clickMask = null; Eng.onBeatAt = playBeat;
-  if (T.keepBuf !== undefined) { Eng.buf = T.keepBuf; Eng.duration = T.keepDur; Eng.segSong = T.keepSeg || 0; Eng.loop = T.keepLoop || null; T.keepBuf = undefined; }
-  Eng.rate = T.keepRate || Eng.rate; Eng.countIn = T.keepCount ?? Eng.countIn; Eng.voiceOn = T.keepVoice ?? Eng.voiceOn;
-  if (App.song && App.song.map) { Eng.grid = gridFromMap(App.song.map); Eng.sections = App.song.map.sections; }
-  $('btnTake').textContent = t('start'); $('pad').classList.remove('live'); $('btnCal').disabled = false; padIdle();
-  const hits = T.hits;
-  if (mode === 'micCal') {
-    // each click the phone played, matched to the first sound the mic heard after it
-    const ds = [], ps = [];
-    for (const c of T.clickLog) { const m = T.micDet.find((x) => x.t - c > -0.005 && x.t - c < 0.35); if (m) { ds.push(m.t - c); ps.push(m.peak); } }
-    const afterCal = T.afterCal; T.afterCal = false;
-    if (ds.length < 6 || aborted) { if (!aborted) toast(t('micCalFail'), 4500); return; }
-    Mic.lat = median(ds); Mic.clickPeak = median(ps);
-    await Store.set('micLat', Mic.lat); await Store.set('micClick', Mic.clickPeak);
-    toast(t('micCalDone', { ms: Math.round(Mic.lat * 1000) }), 3000);
-    if (afterCal) setTimeout(() => { if (!T.running) startTake('take'); }, 1200);
-    return;
-  }
-  if (mode === 'cal') {
-    if (hits.length < 8) { toast(t('calFew')); return; }
-    T.cal = median(hits.map((h) => h.err));
-    await Store.set('cal', T.cal); toast(t('calDone', { ms: Math.abs(Math.round(T.cal * 1000)), dir: t(T.cal > 0 ? 'after' : 'before') }), 4000);
-    return;
-  }
-  if (hits.length < 8) { if (!aborted) toast(t('fewHits')); return; }
-  hits.sort((a, b) => a.t - b.t);
-  const all = stats(hits.map((h) => h.err * 1000));
-  // tempo drift in silent runs: slope of the error against time
-  const runs = []; let cur = [];
-  for (const h of hits) { if (h.silent) cur.push(h); else { if (cur.length >= 4) runs.push(cur); cur = []; } }
-  if (cur.length >= 4) runs.push(cur);
-  let drift = null;
-  if (runs.length) {
-    const ds = runs.map((r) => { const xs = r.map((h) => h.when), ys = r.map((h) => h.err); const mx = xs.reduce((a, b) => a + b, 0) / xs.length, my = ys.reduce((a, b) => a + b, 0) / ys.length; let num = 0, den = 0; for (let i = 0; i < xs.length; i++) { num += (xs[i] - mx) * (ys[i] - my); den += (xs[i] - mx) ** 2; } return den ? num / den : 0; });
-    drift = -100 * ds.reduce((a, b) => a + b, 0) / ds.length; // + means you sped up
-  }
-  const score = Math.round(100 * Math.exp(-all.rms / 40));
-  const take = { ts: Date.now(), day: todayKey(), level: T.level, bpm: T.bpm, score, bias: Math.round(all.mean), spread: Math.round(all.sd), drift: drift == null ? null : +drift.toFixed(2), hits: hits.length, input: T.input, song: T.withSong && App.song ? App.song.title : null };
-  const hist = await Store.get('takes', []); hist.push(take); await Store.set('takes', hist);
-  T.last = take;
-  renderResult(hist);
-  drawHistory();
-  $('result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-}
-function renderResult(hist) {
-  const take = T.last; if (!take) return;
-  $('result').hidden = false;
-  $('scBig').textContent = take.score;
-  $('scHead').textContent = t('takeHead', { lv: t('lv' + take.level), bpm: take.bpm });
-  const days = dayScores(hist, take.level), today = days[days.length - 1], before = days[days.length - 2];
-  $('scSub').textContent = before && today && today.day === todayKey() ? t('todayVs', { a: today.v, b: before.v, pct: `${today.v >= before.v ? '+' : ''}${((today.v - before.v) / Math.max(1, before.v) * 100).toFixed(0)}%` }) : t('hitsScored', { n: take.hits });
-  $('fBias').textContent = Math.abs(take.bias); $('fBiasL').textContent = t(take.bias < 0 ? 'msEarlyAvg' : 'msLateAvg');
-  $('fSpread').textContent = take.spread;
-  $('fDrift').textContent = take.drift == null ? '–' : `${take.drift > 0 ? '+' : ''}${take.drift.toFixed(1)}%`;
-  $('fDriftL').textContent = t(take.drift == null ? 'noSilent' : take.drift > 0 ? 'faster' : 'slower');
-}
-function dayScores(hist, level) { const by = new Map(); for (const x of hist) if (x.level === level) by.set(x.day, Math.max(by.get(x.day) || 0, x.score)); return [...by.entries()].sort((a, b) => a[0] < b[0] ? -1 : 1).map(([day, v]) => ({ day, v })); }
-async function drawHistory() {
-  const cv = $('hist'); if (!cv.offsetParent) return;
-  const { w, h, d } = sizeCanvas(cv), g = cv.getContext('2d'); g.clearRect(0, 0, w, h);
-  const hist = await Store.get('takes', []), pts = dayScores(hist, T.level).slice(-30);
-  const ink = css('--ink'), dim = css('--ink3');
-  g.font = `${12 * d}px Inter, sans-serif`; g.fillStyle = dim;
-  if (!pts.length) { g.textAlign = 'center'; g.fillText(t('histEmpty'), w / 2, h / 2); $('histNote').textContent = ''; return; }
-  const pad = 22 * d, x = (i) => pad + (pts.length === 1 ? (w - 2 * pad) / 2 : i / (pts.length - 1) * (w - 2 * pad)), y = (v) => h - pad - v / 100 * (h - 2 * pad);
-  g.strokeStyle = dim; g.globalAlpha = 0.3; for (const v of [0, 50, 100]) { g.beginPath(); g.moveTo(pad, y(v)); g.lineTo(w - pad, y(v)); g.stroke(); } g.globalAlpha = 1;
-  g.textAlign = 'left'; g.fillText('100', 0, y(100) + 4 * d); g.fillText('50', 0, y(50) + 4 * d);
-  g.strokeStyle = '#ff4a2b'; g.lineWidth = 3 * d; g.lineJoin = 'round'; g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(x(i), y(p.v)) : g.moveTo(x(i), y(p.v))); g.stroke();
-  g.fillStyle = '#ff4a2b'; pts.forEach((p, i) => { g.beginPath(); g.arc(x(i), y(p.v), 4 * d, 0, 6.283); g.fill(); });
-  g.fillStyle = ink; g.textAlign = 'center'; const last = pts[pts.length - 1]; g.fillText(String(last.v), x(pts.length - 1), y(last.v) - 10 * d);
-  $('histNote').textContent = t('daysNote', { n: pts.length, d: t(pts.length === 1 ? 'day1' : 'dayN'), l: T.level + 1 });
-}
-// live hit dots: left early, right late, newest at the top
-function drawPad() {
-  const cv = $('padCv'); if (!cv.offsetParent) return;
-  const { w, h, d } = sizeCanvas(cv), g = cv.getContext('2d'); g.clearRect(0, 0, w, h);
-  const cx = w / 2, range = 0.1, xs = (err) => cx + clamp(err / range, -1, 1) * (w / 2 - 20 * d);
-  g.fillStyle = 'rgba(127,212,143,.12)'; g.fillRect(xs(-0.015), 44 * d, xs(0.015) - xs(-0.015), h - 74 * d);
-  g.strokeStyle = css('--ink3'); g.globalAlpha = 0.5; g.setLineDash([4 * d, 6 * d]); for (const v of [-0.05, 0.05]) { g.beginPath(); g.moveTo(xs(v), 0); g.lineTo(xs(v), h); g.stroke(); } g.setLineDash([]); g.globalAlpha = 1;
-  const now = Eng.ctx ? Eng.ctx.currentTime - Eng.outLat() : 0;
-  let pulse = 0; if (T.running && T.clickLog) for (const c of T.clickLog) { const a = now - c; if (a >= 0 && a < 0.2) pulse = Math.max(pulse, 1 - a / 0.2); }
-  g.fillStyle = pulse ? '#ff4a2b' : css('--ink'); g.globalAlpha = 0.5 + 0.5 * pulse; g.fillRect(cx - (2 + 4 * pulse) * d, 44 * d, (4 + 8 * pulse) * d, h - 74 * d); g.globalAlpha = 1;
-  const hits = [...(T.hits || [])].sort((a, b) => a.t - b.t), top = 52 * d, rowH = 9 * d;
-  for (let i = hits.length - 1, k = 0; i >= 0 && k < (h - top - 24 * d) / rowH; i--, k++) {
-    const hh = hits[i], age = now - hh.t;
-    g.globalAlpha = Math.max(0.15, 1 - k / ((h - top) / rowH));
-    g.fillStyle = hh.silent ? css('--cool') : '#ff4a2b';
-    const r = (k === 0 && age < 0.25 ? 10 + 10 * (1 - age / 0.25) : 7) * d;
-    g.beginPath(); g.arc(xs(hh.err), top + k * rowH, r, 0, 6.283); g.fill();
-  }
-  g.globalAlpha = 1;
-  if (T.running && hits.length && T.mode !== 'micCal') { const last = hits[hits.length - 1]; g.fillStyle = css('--ink'); g.font = `700 ${18 * d}px Archivo, sans-serif`; g.textAlign = 'center'; const ms = Math.round(last.err * 1000); g.fillText(ms === 0 ? t('onIt') : t(ms < 0 ? 'msEarly' : 'msLate', { ms: Math.abs(ms) }), cx, h - 30 * d); }
-  if (T.input === 'mic') $('meterI').style.height = Math.round(clamp(Math.log10(1 + 60 * Mic.level) / Math.log10(61), 0, 1) * 100) + '%';
-}
-function trainFrame() { requestAnimationFrame(trainFrame); if (App.view === 'vTrain') drawPad(); }
-
-// ---------------- first-run walkthrough: plays the song and points at each control ----------------
-const Tour = {
-  on: false, step: -1, el: null, raf: 0, timers: [],
-  steps() {
-    return [
-      { el: () => document.querySelector('.stage'), k: 'tour1', ms: 3400 },
-      { el: () => $('chips'), k: 'tour2', ms: 3400, act: () => { const i = Tour.loopIdx; if (i != null && $('chips').children[i]) { $('chips').children[i].click(); if ($('btnLoop').getAttribute('aria-pressed') !== 'true') $('btnLoop').click(); } } },
-      { el: () => $('rTempo').closest('.card'), k: 'tour3', ms: 3400, act: () => slideTo('rTempo', 80, 900) },
-      { el: () => $('rSong').closest('.card'), k: Eng.sep ? 'tour4' : 'tour4b', ms: 3400, act: () => { if (Eng.sep) slideTo('rDrums', 0, 900); else slideTo('rSong', 45, 900); slideTo('rClick', 100, 900); } },
-      { el: () => document.querySelector('nav.tabs [data-v=vTrain]'), k: 'tour5', ms: 3000 },
-    ];
-  },
-  async intro() {
-    $('tour').hidden = false; $('tIntro').hidden = false; $('tRing').hidden = true; $('tBub').hidden = true;
-    $('tIntroTxt').textContent = t('tourIntro');
-  },
-  async run() {
-    await Eng.init(); Eng.unlock(); applyGains();
-    show('vPlay');
-    $('tour').hidden = false; $('tIntro').hidden = true; $('tRing').hidden = false; $('tBub').hidden = false;
-    this.on = true; this.step = -1;
-    this.el = document.querySelector('.stage'); $('tStep').textContent = ''; $('tTxt').textContent = t('loading');
-    this.raf = requestAnimationFrame(() => this.place());
-    const t0 = performance.now();
-    while (!(App.secTimes && App.peaks && Eng.grid && App.song && App.buf) && performance.now() - t0 < 30000) { if (!this.on) return; await new Promise((r) => setTimeout(r, 120)); if (!App.song && !App.opening) openLast(); }
-    if (!this.on) return;
-    if (!App.secTimes) { this.end(); return; }
-    this.keep = { rate: +$('rTempo').value, song: +$('rSong').value, drums: +$('rDrums').value, click: +$('rClick').value };
-    const ts = App.secTimes; let i = ts.findIndex((x) => /Chorus|Refrain/.test(x.label)); if (i < 0) i = Math.min(1, ts.length - 1);
-    this.loopIdx = i;
-    if (Eng.playing) Eng.stop();
-    Eng.clickMask = null; Eng.takeStartBar = 0; Eng.onBeatAt = playBeat;
-    Eng.play(ts[i].t0); setPlayIcon();
-    const steps = this.steps(), total = steps.reduce((a, b) => a + b.ms, 0); let at = 0;
-    $('tProg').style.transition = 'none'; $('tProg').style.width = '0';
-    requestAnimationFrame(() => { $('tProg').style.transition = `width ${total}ms linear`; $('tProg').style.width = '100%'; });
-    steps.forEach((st, n) => { this.timers.push(setTimeout(() => this.go(n, st), at)); at += st.ms; });
-    this.timers.push(setTimeout(() => this.end(true), at));
-  },
-  go(n, st) {
-    if (!this.on) return;
-    this.step = n; this.el = st.el();
-    if (this.el && this.el.closest('main')) this.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    $('tStep').textContent = `${n + 1} / 5`; $('tTxt').textContent = t(st.k);
-    if (st.act) setTimeout(() => { if (this.on) st.act(); }, 500);
-  },
-  place() {
-    if (!this.on) return;
-    this.raf = requestAnimationFrame(() => this.place());
-    const el = this.el; if (!el) return;
-    const r = el.getBoundingClientRect(), pad = 6, ring = $('tRing'), bub = $('tBub');
-    Object.assign(ring.style, { left: r.left - pad + 'px', top: r.top - pad + 'px', width: r.width + 2 * pad + 'px', height: r.height + 2 * pad + 'px' });
-    const bh = bub.offsetHeight, vh = innerHeight, below = r.bottom + pad + 14;
-    bub.style.top = (below + bh < vh - 90 ? below : Math.max(12, r.top - pad - 14 - bh)) + 'px';
-  },
-  end(done) {
-    if (!this.on && $('tour').hidden) return;
-    this.on = false; this.timers.forEach(clearTimeout); this.timers = []; cancelAnimationFrame(this.raf);
-    const k = this.keep; this.keep = null;
-    const finish = () => {
-      if (Eng.playing) { Eng.stop(); setPlayIcon(); }
-      if ($('btnLoop').getAttribute('aria-pressed') === 'true') $('btnLoop').click();
-      if (k) { setRange('rTempo', k.rate); setRange('rSong', k.song); setRange('rDrums', k.drums); setRange('rClick', k.click); }
-      if (App.secTimes) { Eng.seek(0); App.selSec = null; renderChips(); showPosition(0); }
-      $('tour').hidden = true; $('main').scrollTop = 0;
-      Store.set('toured', true);
-      if (isIOS && !standalone()) setTimeout(() => toast(t('installIos'), 7000), 400);
-    };
-    if (done) { this.el = null; $('tRing').style.boxShadow = '0 0 0 9999px rgb(5 4 4/.72)'; $('tStep').textContent = ''; $('tTxt').textContent = t('tourDone'); const b = $('tBub'); b.style.top = (innerHeight / 2 - b.offsetHeight / 2) + 'px'; setTimeout(() => { $('tRing').style.boxShadow = ''; finish(); }, 1600); }
-    else finish();
-  },
-};
-function slideTo(id, to, ms) {
-  const r = $(id), from = +r.value, t0 = performance.now();
-  const stp = () => { const f = Math.min(1, (performance.now() - t0) / ms), v = Math.round(from + (to - from) * f); r.value = v; fillRange(r); if (id !== 'rTempo') r.dispatchEvent(new Event('input')); if (f < 1) requestAnimationFrame(stp); else r.dispatchEvent(new Event('input')); };
-  requestAnimationFrame(stp);
-}
-$('tGo').addEventListener('click', () => Tour.run());
-$('tSkip').addEventListener('click', () => Tour.end(false));
-$('btnHelp').addEventListener('click', () => { if (T.running) finishTake(true); Tour.run(); });
-
-// ---------------- navigation, language, install, start-up ----------------
-function show(v) {
-  App.view = v;
-  for (const s of document.querySelectorAll('.view')) s.classList.toggle('on', s.id === v);
-  for (const b of document.querySelectorAll('nav.tabs button')) b.setAttribute('aria-current', b.dataset.v === v ? 'page' : 'false');
-  $('main').scrollTop = 0;
-  setHeader();
-  if (v === 'vPlay') { App.overDirty = true; if (!App.song) openLast(); else if (!Eng.playing && App.secTimes) showPosition(Eng.segSong); }
-  if (v === 'vTrain') { requestAnimationFrame(drawHistory); setWith(T.withSong ? 1 : 0); updateWith(); }
-  if (v !== 'vTrain' && !T.running && Mic.stream) { Mic.stop(); T.input = 'tap'; setIn('tap'); padIdle(); }
-  try { history.replaceState(null, '', '#' + (v === 'vSongs' ? 'songs' : v === 'vPlay' ? 'play' : 'train')); } catch (e) {}
-}
-document.querySelector('nav.tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) show(b.dataset.v); });
-window.addEventListener('resize', () => { App.overDirty = true; drawHistory(); });
-
-function relabel() {
-  applyI18n();
-  $('btnLang').textContent = t('lang');
-  renderLibrary(); renderChips(); renderLevels(); updateOpts(); setPlayIcon(); updateWith(); padIdle(); setHeader(); installUI();
-  if (App.song && App.song.map) { mapInfo(); if ($('sheet').classList.contains('on')) renderSecRows(); }
-  if (!Eng.playing) { if (App.secTimes) showPosition(Eng.segSong); else setIdle(App.idle); }
-  $('btnTake').textContent = t(T.running ? 'stopTake' : 'start');
-  Store.get('takes', []).then((h) => { if (!$('result').hidden) renderResult(h); drawHistory(); });
-}
-$('btnLang').addEventListener('click', () => { LANG = LANG === 'es' ? 'en' : 'es'; try { localStorage.setItem('bandhub:lang', JSON.stringify(LANG)); } catch (e) {} relabel(); });
-
-const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-let installEvt = null;
-window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; installUI(); });
-window.addEventListener('appinstalled', () => { installEvt = null; Store.set('installHide', true); installUI(); });
-async function installUI() {
-  const hide = await Store.get('installHide', false);
-  const ios = isIOS && !standalone() && window.top === window;
-  $('install').hidden = hide || standalone() || (!installEvt && !ios);
-  $('installTxt').textContent = installEvt ? t('offline') : t('installIos');
-  $('btnInstall').hidden = !installEvt;
-}
-$('btnInstall').addEventListener('click', async () => { if (!installEvt) return; installEvt.prompt(); try { await installEvt.userChoice; } catch (e) {} installEvt = null; installUI(); });
-$('btnInstallX').addEventListener('click', () => { Store.set('installHide', true); $('install').hidden = true; });
-
+// ---------------- start ----------------
 function registerSW() {
-  if (!('serviceWorker' in navigator) || window.top !== window) return;
-  if (!(location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) return;
-  navigator.serviceWorker.register('sw.js').then((reg) => {
-    reg.addEventListener('updatefound', () => { const nw = reg.installing; nw && nw.addEventListener('statechange', () => { if (nw.state === 'installed' && navigator.serviceWorker.controller) toast(t('updated'), 4000); }); });
-  }).catch((e) => console.warn('sw', e));
+  if (!('serviceWorker' in navigator) || window.top !== window || location.hostname === '127.0.0.1') return;
+  navigator.serviceWorker.register('sw.js').catch((e) => console.warn('sw', e));
 }
-
 (async function boot() {
-  applyI18n(); $('btnLang').textContent = t('lang');
   try { JAM = await (await fetch('jam.json')).json(); } catch (e) { JAM = []; }
-  const rate = await Store.get('rate', 100); $('rTempo').value = rate; fillRange($('rTempo')); Eng.rate = rate / 100;
-  const sv = await Store.get('song', 90), cv = await Store.get('click', 80); $('rSong').value = sv; $('rClick').value = cv; $('vSong').textContent = sv + '%'; $('vClick').textContent = cv + '%'; fillRange($('rSong')); fillRange($('rClick')); fillRange($('rDrums'));
-  Eng.countIn = await Store.get('count', 1); Eng.voiceOn = await Store.get('voice', true); Eng.clickMode = await Store.get('clickMode', 1);
-  T.level = await Store.get('level', 0); T.cal = await Store.get('cal', 0); T.bars = await Store.get('tlen', 32);
-  Mic.lat = await Store.get('micLat', null); Mic.clickPeak = await Store.get('micClick', 0);
-  const tb = await Store.get('tbpm', 100); $('rBpm').value = tb; fillRange($('rBpm')); $('vBpm').textContent = tb + ' BPM';
-  renderLevels(); setLen(T.bars); setIn('tap'); padIdle(); updateOpts(); setPlayIcon(); updateTempoLabel();
-  setPlayEnabled(false); buildDots(4); setIdle('nothing');
-  await renderLibrary();
-  installUI();
-  const h = location.hash.replace('#', '');
-  show(h === 'train' ? 'vTrain' : h === 'songs' ? 'vSongs' : 'vPlay');
-  if (!(await Store.get('toured', false))) Tour.intro();
-  requestAnimationFrame(frame); requestAnimationFrame(trainFrame);
-  // first touch anywhere starts the audio engine (browsers need a tap before sound)
+  Object.assign(Mix, await Store.get('mix', {})); drawFaders();
+  const rate = await Store.get('rate', 100); $('rTempo').value = rate; Eng.rate = rate / 100; updateTempoLabel();
+  Eng.countIn = await Store.get('count', 1); segSet('segCount', Eng.countIn);
+  Coach.voice = await Store.get('voiceLvl', 2); Eng.voiceOn = Coach.voice === 2; segSet('segVoice', Coach.voice);
+  Eng.clickMode = 1;
+  Mic.inLat = await Store.get('micIn', null); Mic.clickPeak = await Store.get('micClick', 0);
+  Gemini.key = await Store.get('gemKey', ''); Gemini.model = await Store.get('gemModel', ''); $('gemKey').value = Gemini.key;
+  // work cut short (the app was closed) goes back in line
+  for (const s of await Store.songs.all()) if (s.status === 'working') { s.status = 'queued'; await Store.songs.put(s.id, s); }
+  if (!(await Store.get('seeded', false))) {
+    try {
+      const blob = await (await fetch('demo.mp3')).blob();
+      await Store.blobs.put('demo', blob);
+      await Store.songs.put('demo', { id: 'demo', title: 'Let’s Go Fishin’', artist: 'Karissa Hobbs · canción de prueba', jam: null, demo: true, prior: { bpm: 89 }, file: 'demo.mp3', added: 0, status: 'queued' });
+      await Store.set('seeded', true);
+    } catch (e) { console.warn(e); }
+  }
+  await renderLib();
+  $('splash').classList.add('off'); setTimeout(() => $('splash').remove(), 400);
   const first = async () => { await Eng.init(); Eng.unlock(); applyGains(); };
   document.addEventListener('pointerdown', first, { once: true, capture: true });
-  document.addEventListener('keydown', first, { once: true, capture: true });
-  $('splash').classList.add('off'); setTimeout(() => $('splash').remove(), 400);
+  requestAnimationFrame(frame);
   registerSW();
-  window.BandApp = { Eng, App, T, Mic, Store, Work, Tour, show, openSong, demoRecord, addFile, finishTake, startTake, relabel };
+  Pipe.kick();
+  window.BandApp = { Eng, App, Mic, Store, Sep, Pipe, Coach, Voice, Gemini, Results, openSong, show, renderLib };
 })();
-}
