@@ -10,4 +10,4 @@ Your audio files never leave your device.
 - Drum separation model: KUIELab MDX-Net (MIT)
 - ONNX Runtime Web (MIT)
 - Signalsmith Stretch (MIT)
-- Demo song: "Let's Go Fishin'" by Kevin MacLeod, CC BY 3.0
+- Demo song: "Let's Go Fishin'" by Karissa Hobbs, CC BY 3.0
