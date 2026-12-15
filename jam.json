@@ -1,0 +1,470 @@
+[
+{
+"id": "jam-misery-business",
+"title": "Misery Business",
+"artist": "Paramore",
+"bpm": 173.0,
+"tempo": [
+{
+"bar": 1,
+"bpm": 173.0
+}
+],
+"beatsPerBar": 4,
+"sections": [
+{
+"label": "Intro",
+"bars": 18
+},
+{
+"label": "Verse",
+"bars": 18
+},
+{
+"label": "Pre-Chorus",
+"bars": 9
+},
+{
+"label": "Chorus",
+"bars": 11
+},
+{
+"label": "Verse",
+"bars": 18
+},
+{
+"label": "Pre-Chorus",
+"bars": 9
+},
+{
+"label": "Chorus",
+"bars": 15
+},
+{
+"label": "Bridge",
+"bars": 8
+},
+{
+"label": "Solo",
+"bars": 16
+},
+{
+"label": "Pre-Chorus",
+"bars": 13
+},
+{
+"label": "Chorus",
+"bars": 8
+},
+{
+"label": "Outro",
+"bars": 8
+},
+{
+"label": "Ending",
+"bars": 1
+}
+],
+"length": 211
+},
+{
+"id": "jam-jamie-all-over",
+"title": "Jamie All Over",
+"artist": "Mayday Parade",
+"bpm": 149.0,
+"tempo": [
+{
+"bar": 1,
+"bpm": 149.0
+}
+],
+"beatsPerBar": 4,
+"sections": [
+{
+"label": "Verse",
+"bars": 16
+},
+{
+"label": "Pre-Chorus",
+"bars": 8
+},
+{
+"label": "Chorus",
+"bars": 16
+},
+{
+"label": "Verse",
+"bars": 16
+},
+{
+"label": "Pre-Chorus",
+"bars": 8
+},
+{
+"label": "Chorus",
+"bars": 18
+},
+{
+"label": "Bridge",
+"bars": 16
+},
+{
+"label": "Chorus",
+"bars": 16
+},
+{
+"label": "Outro",
+"bars": 16
+},
+{
+"label": "Ending",
+"bars": 4
+}
+],
+"length": 216
+},
+{
+"id": "jam-only-one",
+"title": "Only One",
+"artist": "Yellowcard",
+"bpm": 81.0,
+"tempo": [
+{
+"bar": 1,
+"bpm": 81.0
+}
+],
+"beatsPerBar": 4,
+"sections": [
+{
+"label": "Intro",
+"bars": 4
+},
+{
+"label": "Verse",
+"bars": 8
+},
+{
+"label": "Pre-Chorus",
+"bars": 4
+},
+{
+"label": "Chorus",
+"bars": 8
+},
+{
+"label": "Interlude",
+"bars": 4
+},
+{
+"label": "Verse",
+"bars": 8
+},
+{
+"label": "Pre-Chorus",
+"bars": 4
+},
+{
+"label": "Chorus",
+"bars": 8
+},
+{
+"label": "Interlude",
+"bars": 9
+},
+{
+"label": "Bridge",
+"bars": 8
+},
+{
+"label": "Chorus",
+"bars": 8
+},
+{
+"label": "Outro",
+"bars": 12
+},
+{
+"label": "Ending",
+"bars": 2
+}
+],
+"length": 257
+},
+{
+"id": "jam-my-iron-lung",
+"title": "My Iron Lung",
+"artist": "Radiohead",
+"bpm": 96.3,
+"tempo": [
+{
+"bar": 1,
+"bpm": 96.3
+},
+{
+"bar": 49,
+"bpm": 106.5
+},
+{
+"bar": 61,
+"bpm": 97.3
+},
+{
+"bar": 77,
+"bpm": 106.7
+},
+{
+"bar": 93,
+"bpm": 110.0
+}
+],
+"beatsPerBar": 4,
+"sections": [
+{
+"label": "Intro",
+"bars": 8
+},
+{
+"label": "Verse",
+"bars": 16
+},
+{
+"label": "Interlude",
+"bars": 4
+},
+{
+"label": "Verse",
+"bars": 16
+},
+{
+"label": "Interlude",
+"bars": 4
+},
+{
+"label": "Chorus",
+"bars": 8
+},
+{
+"label": "Interlude",
+"bars": 4
+},
+{
+"label": "Verse",
+"bars": 16
+},
+{
+"label": "Chorus",
+"bars": 8
+},
+{
+"label": "Solo",
+"bars": 8
+},
+{
+"label": "Bridge",
+"bars": 8
+},
+{
+"label": "Solo",
+"bars": 8
+},
+{
+"label": "Chorus",
+"bars": 8
+},
+{
+"label": "Ending",
+"bars": 1
+}
+],
+"length": 276
+},
+{
+"id": "jam-black",
+"title": "Black",
+"artist": "Pearl Jam",
+"bpm": 76.5,
+"tempo": [
+{
+"bar": 1,
+"bpm": 76.5
+}
+],
+"beatsPerBar": 4,
+"sections": [
+{
+"label": "Intro",
+"bars": 8
+},
+{
+"label": "Verse",
+"bars": 16
+},
+{
+"label": "Pre-Chorus",
+"bars": 7
+},
+{
+"label": "Chorus",
+"bars": 7
+},
+{
+"label": "Verse",
+"bars": 15
+},
+{
+"label": "Chorus",
+"bars": 12
+},
+{
+"label": "Interlude",
+"bars": 4
+},
+{
+"label": "Bridge",
+"bars": 12
+},
+{
+"label": "Outro",
+"bars": 29
+}
+],
+"length": 343
+},
+{
+"id": "jam-famous-last-words",
+"title": "Famous Last Words",
+"artist": "My Chemical Romance",
+"bpm": 122.0,
+"tempo": [
+{
+"bar": 1,
+"bpm": 122.0
+}
+],
+"beatsPerBar": 4,
+"sections": [
+{
+"label": "Verse",
+"bars": 16
+},
+{
+"label": "Interlude",
+"bars": 4
+},
+{
+"label": "Verse",
+"bars": 8
+},
+{
+"label": "Pre-Chorus",
+"bars": 8
+},
+{
+"label": "Chorus",
+"bars": 8
+},
+{
+"label": "Interlude",
+"bars": 4
+},
+{
+"label": "Verse",
+"bars": 12
+},
+{
+"label": "Pre-Chorus",
+"bars": 4
+},
+{
+"label": "Chorus",
+"bars": 16
+},
+{
+"label": "Interlude",
+"bars": 8
+},
+{
+"label": "Breakdown",
+"bars": 8
+},
+{
+"label": "Bridge",
+"bars": 32
+},
+{
+"label": "Chorus",
+"bars": 24
+}
+],
+"length": 299
+},
+{
+"id": "jam-new-perspective",
+"title": "New Perspective",
+"artist": "Panic! at the Disco",
+"bpm": 164.0,
+"tempo": [
+{
+"bar": 1,
+"bpm": 164.0
+}
+],
+"beatsPerBar": 4,
+"sections": [
+{
+"label": "Intro",
+"bars": 12
+},
+{
+"label": "Verse",
+"bars": 16
+},
+{
+"label": "Pre-Chorus",
+"bars": 4
+},
+{
+"label": "Chorus",
+"bars": 16
+},
+{
+"label": "Interlude",
+"bars": 8
+},
+{
+"label": "Verse",
+"bars": 16
+},
+{
+"label": "Pre-Chorus",
+"bars": 4
+},
+{
+"label": "Chorus",
+"bars": 18
+},
+{
+"label": "Bridge",
+"bars": 16
+},
+{
+"label": "Interlude",
+"bars": 8
+},
+{
+"label": "Chorus",
+"bars": 16
+},
+{
+"label": "Outro",
+"bars": 16
+},
+{
+"label": "Ending",
+"bars": 4
+}
+],
+"length": 227
+}
+]
